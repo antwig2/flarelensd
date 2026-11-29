@@ -40,7 +40,7 @@ import (
 var activeBackupOps atomic.Int32
 
 var (
-	Version = "0.2.15"
+	Version = "0.2.16"
 	Commit  = "none"
 	Date    = "unknown"
 	BuiltBy = "unknown"
@@ -51,6 +51,7 @@ func printCLIUsage() {
 	fmt.Println("Usage:")
 	fmt.Println("  flarelensd [flags]                  Run host daemon (reconciler, mesh & 15s heartbeat)")
 	fmt.Println("  flarelensd login [flags]            Authenticate workstation via browser SSO & join mesh")
+	fmt.Println("  flarelensd up [flags]               Reconnect WireGuard mesh & MagicDNS instantly (no browser)")
 	fmt.Println("  flarelensd connect [flags]          Join WireGuard mesh using enrollment token")
 	fmt.Println("  flarelensd down [flags]             Disconnect WireGuard interface & revert MagicDNS")
 	fmt.Println("  flarelensd logout [flags]           Revoke mesh session, tear down interface & clear state")
@@ -517,6 +518,55 @@ func main() {
 		if err := mesh.RunLogin(ctx, *controlURL, *nodeName, *keyPath, logger); err != nil {
 			fmt.Fprintf(os.Stderr, "❌ Login failed: %v\n", err)
 			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	// Subcommand: up / mesh up (Zero-browser workstation WireGuard mesh reconnect from saved state)
+	if len(os.Args) > 1 && (os.Args[1] == "up" ||
+		(os.Args[1] == "mesh" && len(os.Args) > 2 && os.Args[2] == "up")) {
+		subArgs := os.Args[2:]
+		if os.Args[1] == "mesh" {
+			subArgs = os.Args[3:]
+		}
+
+		upFlags := flag.NewFlagSet("up", flag.ExitOnError)
+		ifaceName := upFlags.String("interface", "", "WireGuard interface name (default: flarelens0)")
+		controlURL := upFlags.String("control", os.Getenv("FLARELENS_CONTROL_URL"), "Optional Control Plane URL override")
+		token := upFlags.String("token", os.Getenv("FLARELENS_ENROLL_TOKEN"), "Optional Control Plane auth token")
+		keyPath := upFlags.String("key", "", "Optional path to WireGuard private key file")
+		offline := upFlags.Bool("offline", false, "Bring interface up strictly from cached peer state without contacting Control Plane")
+		_ = upFlags.Parse(subArgs)
+
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+
+		logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		res, err := mesh.RunUp(ctx, mesh.UpOptions{
+			InterfaceName: *ifaceName,
+			ControlURL:    *controlURL,
+			AuthToken:     *token,
+			KeyPath:       *keyPath,
+			Offline:       *offline,
+			EffectiveUID:  -1,
+		}, logger)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "❌ Mesh reconnect failed: %v\n", err)
+			os.Exit(1)
+		}
+
+		syncMode := "live Ed25519 peer sync"
+		if !res.SyncedLive {
+			syncMode = "cached peer state"
+		}
+		fmt.Printf("⚡ WireGuard interface [%s] is UP in %dms (%s)\n", res.Interface, res.Elapsed.Milliseconds(), syncMode)
+		fmt.Printf("  • Overlay IP : %s (%s)\n", res.OverlayIP, res.Subnet)
+		fmt.Printf("  • Mesh Peers : %d peer(s) synced & *.mesh MagicDNS active\n", res.PeerCount)
+		if res.KeyRotated {
+			fmt.Println("  • Self-Heal  : Synchronized rotated local WireGuard public key with Control Plane")
+		}
+		if res.SyncWarning != "" {
+			fmt.Printf("  ⚠️  Note     : %s\n", res.SyncWarning)
 		}
 		os.Exit(0)
 	}

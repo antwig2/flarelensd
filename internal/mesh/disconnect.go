@@ -211,18 +211,18 @@ func resolveDefaultSSHKeyPath(wgKeyPath string) string {
 			return cand
 		}
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		cand := filepath.Join(home, DefaultSSHKeyDir, DefaultSSHKeyName)
-		if _, err := os.Stat(cand); err == nil {
-			return cand
-		}
-	}
-	if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" && sudoUser != "root" {
+	if sudoUser := strings.TrimSpace(os.Getenv("SUDO_USER")); sudoUser != "" && sudoUser != "root" {
 		if usr, err := user.Lookup(sudoUser); err == nil && usr.HomeDir != "" {
 			cand := filepath.Join(usr.HomeDir, DefaultSSHKeyDir, DefaultSSHKeyName)
 			if _, err := os.Stat(cand); err == nil {
 				return cand
 			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cand := filepath.Join(home, DefaultSSHKeyDir, DefaultSSHKeyName)
+		if _, err := os.Stat(cand); err == nil {
+			return cand
 		}
 	}
 	return ""

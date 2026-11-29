@@ -60,18 +60,20 @@ func SaveState(state *MeshState) error {
 		return err
 	}
 
-	// If running under sudo, also save a copy to the invoking user's home directory
-	if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" && sudoUser != "root" {
-		if usr, err := user.Lookup(sudoUser); err == nil && usr.HomeDir != "" {
-			userDir := filepath.Join(usr.HomeDir, ".flarelens")
-			if err := os.MkdirAll(userDir, 0755); err == nil {
-				userPath := filepath.Join(userDir, "mesh-state.json")
-				if err := os.WriteFile(userPath, data, 0644); err == nil {
-					// Attempt to set ownership to invoking user
-					var uid, gid int
-					if _, err := fmt.Sscanf(usr.Uid, "%d", &uid); err == nil {
-						if _, err := fmt.Sscanf(usr.Gid, "%d", &gid); err == nil {
-							_ = os.Chown(userPath, uid, gid)
+	// If running under sudo (and not overridden by FLARELENS_STATE_PATH), also mirror state to the invoking user's home directory
+	if strings.TrimSpace(os.Getenv("FLARELENS_STATE_PATH")) == "" {
+		if sudoUser := strings.TrimSpace(os.Getenv("SUDO_USER")); sudoUser != "" && sudoUser != "root" {
+			if usr, err := user.Lookup(sudoUser); err == nil && usr.HomeDir != "" {
+				userDir := filepath.Join(usr.HomeDir, ".flarelens")
+				if err := os.MkdirAll(userDir, 0755); err == nil {
+					userPath := filepath.Join(userDir, "mesh-state.json")
+					if err := os.WriteFile(userPath, data, 0644); err == nil {
+						var uid, gid int
+						if _, err := fmt.Sscanf(usr.Uid, "%d", &uid); err == nil {
+							if _, err := fmt.Sscanf(usr.Gid, "%d", &gid); err == nil {
+								_ = os.Chown(userDir, uid, gid)
+								_ = os.Chown(userPath, uid, gid)
+							}
 						}
 					}
 				}
@@ -82,12 +84,17 @@ func SaveState(state *MeshState) error {
 	return nil
 }
 
-// LoadState reads persisted mesh state from the standard paths
+// LoadState reads persisted mesh state from the standard paths (preferring $SUDO_USER on workstations)
 func LoadState() (*MeshState, error) {
-	var paths []string
+	if custom := strings.TrimSpace(os.Getenv("FLARELENS_STATE_PATH")); custom != "" {
+		return LoadStateFromPath(custom)
+	}
 
-	if custom := os.Getenv("FLARELENS_STATE_PATH"); custom != "" {
-		paths = append(paths, custom)
+	var paths []string
+	if sudoUser := strings.TrimSpace(os.Getenv("SUDO_USER")); sudoUser != "" && sudoUser != "root" {
+		if usr, err := user.Lookup(sudoUser); err == nil && usr.HomeDir != "" {
+			paths = append(paths, filepath.Join(usr.HomeDir, ".flarelens", "mesh-state.json"))
+		}
 	}
 
 	paths = append(paths,
