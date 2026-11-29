@@ -40,7 +40,7 @@ import (
 var activeBackupOps atomic.Int32
 
 var (
-	Version = "0.2.14"
+	Version = "0.2.15"
 	Commit  = "none"
 	Date    = "unknown"
 	BuiltBy = "unknown"
@@ -304,9 +304,10 @@ func main() {
 		os.Exit(0)
 	}
 
-	// Subcommand: http / tunnel / funnel (Expose localhost port on a public HTTPS URL via WireGuard + Traefik)
+	// Subcommand: http / tunnel / funnel (Expose localhost port on a public HTTPS URL via Direct Cloudflare Edge QUIC or WireGuard + Traefik)
 	if len(os.Args) > 1 && (os.Args[1] == "http" || os.Args[1] == "tunnel" || os.Args[1] == "funnel") {
 		httpFlags := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
+		modeFlag := httpFlags.String("mode", "auto", "Tunnel transport mode: 'auto' (Direct CF Edge QUIC if configured, else WireGuard mesh), 'edge', or 'mesh'")
 		subdomain := httpFlags.String("subdomain", "", "Requested public subdomain slug (e.g. billing-webhook)")
 		domain := httpFlags.String("domain", "", "Explicit full public domain (e.g. webhook-dev.example.com)")
 		basicAuth := httpFlags.String("auth", "", "Optional HTTP Basic Auth guard in username:password format")
@@ -337,7 +338,7 @@ func main() {
 		_ = httpFlags.Parse(append(flagArgs, posArgs...))
 
 		if httpFlags.NArg() < 1 {
-			fmt.Fprintln(os.Stderr, "Usage: flarelensd http <port|host:port> [--subdomain name] [--domain fqdn] [--auth user:pass]")
+			fmt.Fprintln(os.Stderr, "Usage: flarelensd http <port|host:port> [--subdomain name] [--domain fqdn] [--auth user:pass] [--mode auto|edge|mesh]")
 			os.Exit(1)
 		}
 		localHost, localPort, err := mesh.ParseFunnelTarget(httpFlags.Arg(0))
@@ -350,6 +351,7 @@ func main() {
 		defer cancel()
 
 		if err := mesh.RunFunnel(ctx, mesh.FunnelOptions{
+			Mode:        *modeFlag,
 			LocalHost:   localHost,
 			LocalPort:   localPort,
 			ListenIP:    *overlayIP,

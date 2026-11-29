@@ -18,6 +18,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,32 +27,37 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// FunnelOptions configures `flarelensd http <port>` (Mesh + Traefik Funnel).
+// FunnelOptions configures `flarelensd http <port>` (Direct Cloudflare Edge QUIC or WireGuard + Traefik Mesh).
 type FunnelOptions struct {
-	LocalHost   string // Default: "127.0.0.1"
-	LocalPort   int    // Required: e.g. 3000
-	ListenIP    string // Defaults to MeshState.OverlayIP (e.g. "100.64.0.99")
-	ListenPort  int    // Optional explicit mesh port (0 = ephemeral OS port)
-	Subdomain   string // Optional requested subdomain (e.g. "billing-webhook")
-	Domain      string // Optional full domain override (e.g. "dev-api.example.com")
-	BasicAuth   string // Optional "username:password" Basic Auth guard
-	HostHeader  string // "rewrite" (default: Host=localhost:<port>), "preserve", or explicit host string
-	GatewayNode string // Optional target gateway node_id override
-	ControlURL  string
-	AuthToken   string
-	PeerID      string
-	PublicKey   string
-	SSHKeyPath  string
-	Quiet       bool
-	Output      io.Writer
-	HTTPClient  *http.Client
-	Logger      *slog.Logger
+	Mode           string // "auto" (default: Direct CF Edge if configured, else WireGuard Mesh), "edge", or "mesh"
+	LocalHost      string // Default: "127.0.0.1"
+	LocalPort      int    // Required: e.g. 3000
+	ListenIP       string // Defaults to MeshState.OverlayIP (e.g. "100.64.0.99")
+	ListenPort     int    // Optional explicit mesh port (0 = ephemeral OS port)
+	Subdomain      string // Optional requested subdomain (e.g. "billing-webhook")
+	Domain         string // Optional full domain override (e.g. "dev-api.example.com")
+	BasicAuth      string // Optional "username:password" Basic Auth guard
+	HostHeader     string // "rewrite" (default: Host=localhost:<port>), "preserve", or explicit host string
+	GatewayNode    string // Optional target gateway node_id override
+	ControlURL     string
+	AuthToken      string
+	PeerID         string
+	PublicKey      string
+	SSHKeyPath     string
+	CloudflaredBin string // Optional explicit path to `cloudflared` binary
+	Quiet          bool
+	Output         io.Writer
+	HTTPClient     *http.Client
+	Logger         *slog.Logger
 }
 
 // TunnelCreateResponse represents the Control Plane response from POST /api/v1/control/tunnels
 type TunnelCreateResponse struct {
-	Status string `json:"status"`
-	Tunnel struct {
+	Status        string `json:"status"`
+	Mode          string `json:"mode"`
+	CfTunnelToken string `json:"cf_tunnel_token"`
+	Code          string `json:"code"`
+	Tunnel        struct {
 		TunnelID   string `json:"tunnel_id"`
 		Domain     string `json:"domain"`
 		PublicURL  string `json:"public_url"`
@@ -59,6 +65,7 @@ type TunnelCreateResponse struct {
 		TargetIP   string `json:"target_ip"`
 		TargetPort int    `json:"target_port"`
 		LocalPort  int    `json:"local_port"`
+		Mode       string `json:"mode"`
 		ExpiresAt  string `json:"expires_at"`
 	} `json:"tunnel"`
 	Error string `json:"error"`
@@ -301,23 +308,71 @@ func RunFunnel(ctx context.Context, opts FunnelOptions) error {
 		pubKey = cmp.Or(pubKey, state.PublicKey)
 		peerID = cmp.Or(peerID, state.DeviceName)
 		if sshKeyPath == "" {
-			sshKeyPath = resolveDefaultSSHKeyPath(state.PrivateKeyPath)
+			sshKeyPath = resolveReadableSSHKeyPath(state.PrivateKeyPath)
 		}
 	}
 	if sshKeyPath == "" {
-		sshKeyPath = resolveDefaultSSHKeyPath("")
+		sshKeyPath = resolveReadableSSHKeyPath("")
+	}
+	if pubKey == "" {
+		if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+			if _, loadedPub, kErr := LoadOrGenerateKeypair(filepath.Join(home, ".flarelens", "mesh.key")); kErr == nil {
+				pubKey = loadedPub
+			}
+		}
 	}
 
 	if controlURL == "" {
 		return errors.New("not logged into FlareLens mesh (run 'sudo flarelensd login --control https://<your-control-plane>' first, or pass --control)")
 	}
-	if listenIP == "" {
-		return errors.New("no WireGuard overlay IP found (run 'sudo flarelensd login' first to bring up flarelens0)")
-	}
 
 	handler, err := NewLocalFunnelHandler(localHost, opts.LocalPort, opts.BasicAuth, opts.HostHeader, logOut)
 	if err != nil {
 		return err
+	}
+
+	httpClient := opts.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 20 * time.Second}
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
+	switch mode {
+	case "", "auto":
+		mode = "auto"
+	case "edge", "cf_edge", "cloudflare":
+		mode = "edge"
+	case "mesh", "wireguard", "wg":
+		mode = "mesh"
+	default:
+		return fmt.Errorf("invalid --mode %q (expected 'auto', 'edge', or 'mesh')", opts.Mode)
+	}
+
+	// 1. Direct Cloudflare Edge QUIC Mode (Zero VPS hop, zero sudo, ~5-15ms local Cloudflare POP)
+	// Skip auto-edge probe only when caller explicitly pinned a WireGuard ListenIP/ListenPort without --mode edge.
+	explicitMeshBind := strings.TrimSpace(opts.Mode) == "" && (strings.TrimSpace(opts.ListenIP) != "" || opts.ListenPort > 0)
+	if (mode == "auto" && !explicitMeshBind) || mode == "edge" {
+		handled, edgeErr := tryRunCloudflareEdgeFunnel(
+			ctx,
+			opts,
+			mode,
+			localHost,
+			controlURL,
+			peerID,
+			pubKey,
+			sshKeyPath,
+			handler,
+			httpClient,
+			out,
+		)
+		if handled || edgeErr != nil {
+			return edgeErr
+		}
+	}
+
+	// 2. Sovereign WireGuard + Traefik Mesh Mode (Fallback or explicit --mode mesh)
+	if listenIP == "" {
+		return errors.New("no WireGuard overlay IP found (run 'sudo flarelensd login' first to bring up flarelens0)")
 	}
 
 	bindAddr := net.JoinHostPort(listenIP, strconv.Itoa(opts.ListenPort))
@@ -343,14 +398,10 @@ func RunFunnel(ctx context.Context, opts FunnelOptions) error {
 		_ = srv.Shutdown(shutCtx)
 	}()
 
-	httpClient := opts.HTTPClient
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 12 * time.Second}
-	}
-
 	// Register tunnel on Control Plane
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	createBody := map[string]any{
+		"mode":        "mesh",
 		"peer_id":     peerID,
 		"public_key":  pubKey,
 		"target_ip":   listenIP,
@@ -496,4 +547,182 @@ func closeTunnelRemote(
 	}
 	_ = resp.Body.Close()
 	return nil
+}
+
+func resolveReadableSSHKeyPath(privateKeyHint string) string {
+	candidate := resolveDefaultSSHKeyPath(privateKeyHint)
+	if candidate != "" {
+		if _, err := os.ReadFile(candidate); err == nil {
+			return candidate
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		userKey := filepath.Join(home, ".flarelens", "id_ed25519")
+		if _, rErr := os.ReadFile(userKey); rErr == nil {
+			return userKey
+		}
+	}
+	return candidate
+}
+
+func tryRunCloudflareEdgeFunnel(
+	ctx context.Context,
+	opts FunnelOptions,
+	mode string,
+	localHost string,
+	controlURL string,
+	peerID string,
+	pubKey string,
+	sshKeyPath string,
+	handler http.Handler,
+	httpClient *http.Client,
+	out io.Writer,
+) (bool, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		if mode == "edge" {
+			return true, fmt.Errorf("failed to bind local edge proxy listener: %w", err)
+		}
+		return false, nil
+	}
+
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	localProxyPort, _ := strconv.Atoi(portStr)
+	localProxyURL := fmt.Sprintf("http://127.0.0.1:%d", localProxyPort)
+
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	stopLocalSrv := func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+		_ = ln.Close()
+	}
+
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	createBody := map[string]any{
+		"mode":            mode,
+		"local_proxy_url": localProxyURL,
+		"peer_id":         peerID,
+		"public_key":      pubKey,
+		"local_port":      opts.LocalPort,
+		"subdomain":       strings.TrimSpace(opts.Subdomain),
+		"domain":          strings.TrimSpace(opts.Domain),
+		"has_auth":        strings.TrimSpace(opts.BasicAuth) != "",
+		"timestamp":       ts,
+	}
+	if opts.AuthToken == "" && sshKeyPath != "" && pubKey != "" {
+		if sig, sigErr := SignMeshTunnelProof(sshKeyPath, "open", pubKey, ts); sigErr == nil {
+			createBody["ssh_signature"] = sig
+		}
+	}
+
+	rawCreate, _ := json.Marshal(createBody)
+	createReq, err := http.NewRequestWithContext(ctx, http.MethodPost, controlURL+"/api/v1/control/tunnels", bytes.NewReader(rawCreate))
+	if err != nil {
+		stopLocalSrv()
+		return true, err
+	}
+	createReq.Header.Set("Content-Type", "application/json")
+	if opts.AuthToken != "" {
+		createReq.Header.Set("Authorization", "Bearer "+opts.AuthToken)
+	}
+
+	resp, err := httpClient.Do(createReq)
+	if err != nil {
+		stopLocalSrv()
+		return true, fmt.Errorf("failed to register tunnel with Control Plane (%s): %w", controlURL, err)
+	}
+	var createRes TunnelCreateResponse
+	_ = json.NewDecoder(resp.Body).Decode(&createRes)
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		stopLocalSrv()
+		// When running in default `auto` mode against a Control Plane without CF_EDGE_API_TOKEN,
+		// transparently fall back to Sovereign WireGuard + Traefik Mesh mode.
+		if mode == "auto" && (createRes.Code == "cf_edge_unavailable" || strings.Contains(strings.ToLower(createRes.Error), "target_ip")) {
+			return false, nil
+		}
+		return true, fmt.Errorf("tunnel registration rejected (HTTP %d): %s", resp.StatusCode, cmp.Or(createRes.Error, resp.Status))
+	}
+
+	resolvedMode := cmp.Or(strings.TrimSpace(createRes.Mode), strings.TrimSpace(createRes.Tunnel.Mode))
+	if resolvedMode != "cf_edge" || strings.TrimSpace(createRes.CfTunnelToken) == "" {
+		stopLocalSrv()
+		if mode == "auto" {
+			return false, nil
+		}
+		return true, errors.New("control plane did not return a Cloudflare Edge QUIC connector token")
+	}
+
+	defer stopLocalSrv()
+
+	tunnelID := createRes.Tunnel.TunnelID
+	publicURL := cmp.Or(createRes.Tunnel.PublicURL, "https://"+createRes.Tunnel.Domain)
+
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		_ = closeTunnelRemote(closeCtx, httpClient, controlURL, opts.AuthToken, tunnelID, peerID, pubKey, sshKeyPath)
+	}()
+
+	cfBin, binErr := EnsureCloudflaredBinary(ctx, opts.CloudflaredBin, out)
+	if binErr != nil {
+		return true, binErr
+	}
+
+	connHandle, connErr := StartCloudflaredEdgeConnector(ctx, cfBin, createRes.CfTunnelToken)
+	if connErr != nil {
+		return true, connErr
+	}
+	defer connHandle.Stop()
+
+	authSummary := "open (public)"
+	if strings.TrimSpace(opts.BasicAuth) != "" {
+		authSummary = "HTTP Basic Auth enabled"
+	}
+	popSummary := strings.ToUpper(cmp.Or(connHandle.Protocol, "quic"))
+	if connHandle.Location != "" {
+		popSummary = fmt.Sprintf("%s • POP: %s • Zero VPS Hop", popSummary, connHandle.Location)
+	} else {
+		popSummary = fmt.Sprintf("%s • Zero VPS Hop", popSummary)
+	}
+
+	_, _ = fmt.Fprintln(out, "================================================================")
+	_, _ = fmt.Fprintln(out, "  ⚡ FlareLens Direct Edge HTTPS Funnel (Cloudflare QUIC)")
+	_, _ = fmt.Fprintln(out, "================================================================")
+	_, _ = fmt.Fprintf(out, "  • Public URL   : %s\n", publicURL)
+	_, _ = fmt.Fprintf(out, "  • Forwarding   : %s -> http://%s:%d\n", publicURL, localHost, opts.LocalPort)
+	_, _ = fmt.Fprintf(out, "  • Edge Path    : %s\n", popSummary)
+	_, _ = fmt.Fprintf(out, "  • Access Guard : %s\n", authSummary)
+	_, _ = fmt.Fprintln(out, "----------------------------------------------------------------")
+	_, _ = fmt.Fprintln(out, "  Press Ctrl+C to close tunnel and remove public DNS route.")
+	_, _ = fmt.Fprintln(out, "================================================================")
+
+	ticker := time.NewTicker(45 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			_, _ = fmt.Fprintln(out, "\nClosing FlareLens Direct Edge tunnel and cleaning up DNS route...")
+			return true, nil
+		case exitErr := <-connHandle.Done():
+			if ctx.Err() != nil {
+				return true, nil
+			}
+			if exitErr != nil {
+				return true, fmt.Errorf("cloudflare edge connector exited unexpectedly: %w", exitErr)
+			}
+			return true, nil
+		case <-ticker.C:
+			_ = renewTunnelRemote(ctx, httpClient, controlURL, opts.AuthToken, tunnelID, peerID, pubKey, sshKeyPath)
+		}
+	}
 }
