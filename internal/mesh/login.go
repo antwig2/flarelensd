@@ -73,7 +73,21 @@ func RunLogin(ctx context.Context, controlURL string, nodeName string, keyPath s
 		nodeName = strings.ToLower(strings.ReplaceAll(host, ".", "-"))
 	}
 
-	// 2. Resolve Key Path
+	// 2. Resolve Key Path (prefer invoking $SUDO_USER home directory when run via sudo)
+	var sudoUID, sudoGID int
+	hasSudoOwner := false
+	if sudoUser := strings.TrimSpace(os.Getenv("SUDO_USER")); sudoUser != "" && sudoUser != "root" {
+		if usr, err := user.Lookup(sudoUser); err == nil && usr.HomeDir != "" {
+			if keyPath == "" {
+				keyPath = filepath.Join(usr.HomeDir, ".flarelens", "mesh.key")
+			}
+			if _, err1 := fmt.Sscanf(usr.Uid, "%d", &sudoUID); err1 == nil {
+				if _, err2 := fmt.Sscanf(usr.Gid, "%d", &sudoGID); err2 == nil {
+					hasSudoOwner = true
+				}
+			}
+		}
+	}
 	if keyPath == "" {
 		usr, err := user.Current()
 		if err == nil && usr.HomeDir != "" {
@@ -91,9 +105,17 @@ func RunLogin(ctx context.Context, controlURL string, nodeName string, keyPath s
 	}
 
 	// 3b. Ensure Sovereign SSH Keypair
-	_, sshPub, sshErr := EnsureSSHKeypair(filepath.Dir(keyPath))
+	sshPrivPath, sshPub, sshErr := EnsureSSHKeypair(filepath.Dir(keyPath))
 	if sshErr != nil {
 		logger.Debug("Could not initialize sovereign SSH keypair during login", "error", sshErr)
+	}
+	if hasSudoOwner {
+		_ = os.Chown(filepath.Dir(keyPath), sudoUID, sudoGID)
+		_ = os.Chown(keyPath, sudoUID, sudoGID)
+		if sshPrivPath != "" {
+			_ = os.Chown(sshPrivPath, sudoUID, sudoGID)
+			_ = os.Chown(sshPrivPath+".pub", sudoUID, sudoGID)
+		}
 	}
 
 	// 4. Request Device Code from Control Plane

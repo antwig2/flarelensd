@@ -220,6 +220,8 @@ func StartCloudflaredEdgeConnector(ctx context.Context, binPath, tunnelToken str
 		binPath,
 		"tunnel",
 		"--no-autoupdate",
+		"--no-prechecks",
+		"--edge-ip-version", "4",
 		"--metrics", "127.0.0.1:0",
 		"--grace-period", "3s",
 		"run",
@@ -311,7 +313,7 @@ func StartCloudflaredEdgeConnector(ctx context.Context, binPath, tunnelToken str
 			return nil, fmt.Errorf("cloudflared exited before connecting (%v):\n%s", waitErr, lastOut)
 		}
 		return nil, fmt.Errorf("cloudflared exited before connecting: %w", waitErr)
-	case <-time.After(18 * time.Second):
+	case <-time.After(35 * time.Second):
 		// Even if log format differs on a future cloudflared build, keep running if process is still alive
 		return handle, nil
 	case <-ctx.Done():

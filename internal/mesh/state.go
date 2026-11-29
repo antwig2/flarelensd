@@ -128,21 +128,23 @@ func LoadStateFromPath(p string) (*MeshState, error) {
 
 // ClearState removes persisted mesh state files from standard locations and returns removed paths.
 func ClearState(extraPaths ...string) []string {
-	candidates := []string{
-		DefaultStatePath(),
-		"/var/lib/flarelens/mesh-state.json",
-		"/etc/flarelens/mesh-state.json",
-		".flarelens-state.json",
-	}
-	if custom := os.Getenv("FLARELENS_STATE_PATH"); custom != "" {
+	var candidates []string
+	if custom := strings.TrimSpace(os.Getenv("FLARELENS_STATE_PATH")); custom != "" {
 		candidates = append(candidates, custom)
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		candidates = append(candidates, filepath.Join(home, ".flarelens", "mesh-state.json"))
-	}
-	if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" && sudoUser != "root" {
-		if usr, err := user.Lookup(sudoUser); err == nil && usr.HomeDir != "" {
-			candidates = append(candidates, filepath.Join(usr.HomeDir, ".flarelens", "mesh-state.json"))
+	} else {
+		candidates = []string{
+			DefaultStatePath(),
+			"/var/lib/flarelens/mesh-state.json",
+			"/etc/flarelens/mesh-state.json",
+			".flarelens-state.json",
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			candidates = append(candidates, filepath.Join(home, ".flarelens", "mesh-state.json"))
+		}
+		if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" && sudoUser != "root" {
+			if usr, err := user.Lookup(sudoUser); err == nil && usr.HomeDir != "" {
+				candidates = append(candidates, filepath.Join(usr.HomeDir, ".flarelens", "mesh-state.json"))
+			}
 		}
 	}
 	candidates = append(candidates, extraPaths...)
