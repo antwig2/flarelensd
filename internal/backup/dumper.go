@@ -171,7 +171,12 @@ func (d *PostgresDumper) StreamDumpDB(ctx context.Context, targetDB string) (io.
 
 	if d.mode == "container" {
 		container := d.resolveActiveContainer(ctx, targetDB)
-		cmd = exec.CommandContext(ctx, "docker", "exec", "-i", container, "pg_dump", "-U", d.user, targetDB)
+		cmd = exec.CommandContext(
+			ctx,
+			"docker", "exec", "-i", container,
+			"sh", "-ec", `exec pg_dump -U "${POSTGRES_USER:-$1}" "${2:-${POSTGRES_DB:-postgres}}"`,
+			"--", d.user, targetDB,
+		)
 	} else {
 		cmd = exec.CommandContext(ctx, "pg_dump", "-h", d.host, "-p", strconv.Itoa(d.port), "-U", d.user, targetDB)
 	}
@@ -224,7 +229,12 @@ func (d *PostgresDumper) Restore(ctx context.Context, source io.Reader, targetDB
 	var cmd *exec.Cmd
 	if d.mode == "container" {
 		container := d.resolveActiveContainer(ctx, targetDB)
-		cmd = exec.CommandContext(ctx, "docker", "exec", "-i", container, "psql", "-U", d.user, targetDB)
+		cmd = exec.CommandContext(
+			ctx,
+			"docker", "exec", "-i", container,
+			"sh", "-ec", `exec psql -U "${POSTGRES_USER:-$1}" "${2:-${POSTGRES_DB:-postgres}}"`,
+			"--", d.user, targetDB,
+		)
 	} else {
 		cmd = exec.CommandContext(ctx, "psql", "-h", d.host, "-p", strconv.Itoa(d.port), "-U", d.user, targetDB)
 	}
