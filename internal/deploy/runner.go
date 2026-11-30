@@ -76,18 +76,42 @@ func (r *DockerRunner) PullImage(ctx context.Context, image string) error {
 
 	resp, err := r.client.Do(req)
 	if err != nil {
+		if r.HasLocalImage(ctx, image) {
+			return nil
+		}
 		return fmt.Errorf("failed to pull image %s: %w", image, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
+		if r.HasLocalImage(ctx, image) {
+			return nil
+		}
 		return fmt.Errorf("docker pull returned status %d: %s", resp.StatusCode, string(body))
 	}
 
 	// Drain output stream to wait for pull completion
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return nil
+}
+
+// HasLocalImage checks whether the requested image reference is already cached in the local Docker daemon.
+func (r *DockerRunner) HasLocalImage(ctx context.Context, image string) bool {
+	if strings.HasPrefix(r.socket, "mock") || strings.TrimSpace(image) == "" {
+		return false
+	}
+	u := fmt.Sprintf("http://localhost/images/%s/json", url.PathEscape(strings.TrimSpace(image)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
 }
 
 func resolveRegistryAuth(image string) string {

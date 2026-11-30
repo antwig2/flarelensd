@@ -1857,3 +1857,65 @@ func TestSingleHostProdAndUatIsolation(t *testing.T) {
 		t.Fatalf("expected prod domain workflow.example.com to remain actively routed")
 	}
 }
+
+func TestPullImageLocalCacheFallbackAndPostRebootTmpfsDirRecovery(t *testing.T) {
+	// 1. Simulate Docker auto-creating an empty directory on reboot where a root secret file (/benthos.yaml) lives
+	baseDir := selectRAMSecretsBaseDir()
+	staleDir := filepath.Join(baseDir, "cdc-reboot-test-prod", "_root", "benthos.yaml")
+	_ = os.RemoveAll(filepath.Join(baseDir, "cdc-reboot-test-prod"))
+	defer os.RemoveAll(filepath.Join(baseDir, "cdc-reboot-test-prod"))
+	if err := os.MkdirAll(staleDir, 0755); err != nil {
+		t.Fatalf("mkdir stale dir: %v", err)
+	}
+	binds := materializeSecretFilesToBinds(
+		map[string]string{"/benthos.yaml": "input:\n  generate: {}\n"},
+		map[string]bool{},
+		"cdc-reboot-test",
+		"prod",
+	)
+	if len(binds) != 1 || !strings.HasSuffix(binds[0], ":/benthos.yaml:ro") {
+		t.Fatalf("expected stale auto-created dir replaced by secret file bind, got %v", binds)
+	}
+	fi, err := os.Stat(staleDir)
+	if err != nil || fi.IsDir() {
+		t.Fatalf("expected %s to become a regular file, err=%v isDir=%v", staleDir, err, fi != nil && fi.IsDir())
+	}
+
+	// 2. Verify PullImage falls back cleanly when registry returns 500/401 but image exists in local Docker cache
+	sockDir, err := os.MkdirTemp("/tmp", "fl-pull-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	defer os.RemoveAll(sockDir)
+	sockPath := filepath.Join(sockDir, "d.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer ln.Close()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/images/create", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"message":"error from registry: unauthorized"}`))
+	})
+	mux.HandleFunc("/images/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.RawPath, "cached-app") || strings.Contains(r.URL.Path, "cached-app") {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"Id":"sha256:cached123"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	runner := NewDockerRunner("unix://" + sockPath)
+	if err := runner.PullImage(t.Context(), "ghcr.io/example/cached-app:0.1.0"); err != nil {
+		t.Fatalf("expected PullImage to succeed via local Docker image cache fallback, got: %v", err)
+	}
+	if err := runner.PullImage(t.Context(), "ghcr.io/example/missing-app:0.1.0"); err == nil {
+		t.Fatalf("expected PullImage to fail when image is absent from both registry and local cache")
+	}
+}

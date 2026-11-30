@@ -1838,8 +1838,7 @@ func materializeSecretFilesToBinds(
 				fileName := filepath.Base(cleanPath)
 				targetFile := filepath.Join(rootHostDir, fileName)
 				mode := secretFileMode(fileName)
-				if err := os.WriteFile(targetFile, []byte(rootFiles[cleanPath]), mode); err == nil {
-					_ = os.Chmod(targetFile, mode)
+				if err := writeRAMSecretFile(targetFile, []byte(rootFiles[cleanPath]), mode); err == nil {
 					binds = append(binds, fmt.Sprintf("%s:%s:ro", targetFile, cleanPath))
 					mountedDests[cleanPath] = true
 				}
@@ -1860,11 +1859,10 @@ func materializeSecretFilesToBinds(
 		for _, fileName := range slices.Sorted(maps.Keys(files)) {
 			targetFile := filepath.Join(hostDir, fileName)
 			mode := secretFileMode(fileName)
-			if err := os.WriteFile(targetFile, []byte(files[fileName]), mode); err != nil {
+			if err := writeRAMSecretFile(targetFile, []byte(files[fileName]), mode); err != nil {
 				wroteAll = false
 				break
 			}
-			_ = os.Chmod(targetFile, mode)
 		}
 		if wroteAll {
 			binds = append(binds, fmt.Sprintf("%s:%s:ro", hostDir, containerDir))
@@ -1873,6 +1871,17 @@ func materializeSecretFilesToBinds(
 	}
 
 	return binds
+}
+
+func writeRAMSecretFile(targetFile string, data []byte, mode os.FileMode) error {
+	if fi, err := os.Stat(targetFile); err == nil && fi.IsDir() {
+		_ = os.RemoveAll(targetFile)
+	}
+	if err := os.WriteFile(targetFile, data, mode); err != nil {
+		return err
+	}
+	_ = os.Chmod(targetFile, mode)
+	return nil
 }
 
 func selectRAMSecretsBaseDir() string {
