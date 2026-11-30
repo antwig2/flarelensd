@@ -1750,3 +1750,110 @@ func TestSingletonRAMSecretFilesAndPersistentDataDirBootstrap(t *testing.T) {
 		t.Fatalf("want workflow_prod from DATABASE_URL, got %q", gotDB)
 	}
 }
+
+func TestSingleHostProdAndUatIsolation(t *testing.T) {
+	// 1. Verify envScopedSlotContainerName keeps prod and uat container names collision-free
+	if got := envScopedSlotContainerName("orders-api", "prod", SlotBlue); got != "orders-api-prod-blue" {
+		t.Fatalf("want orders-api-prod-blue, got %q", got)
+	}
+	if got := envScopedSlotContainerName("orders-api", "uat", SlotBlue); got != "orders-api-uat-blue" {
+		t.Fatalf("want orders-api-uat-blue, got %q", got)
+	}
+	if got := envScopedSlotContainerName("orders-api-prod", "prod", SlotGreen); got != "orders-api-prod-green" {
+		t.Fatalf("want orders-api-prod-green without duplicate env suffix, got %q", got)
+	}
+	if got := envScopedSlotContainerName("orders-api", "", SlotBlue); got != "orders-api-blue" {
+		t.Fatalf("want legacy un-scoped orders-api-blue when env is empty, got %q", got)
+	}
+
+	// 2. Verify identifyServiceSlotContainers strictly isolates prod vs uat slots on a shared single host
+	sharedHostContainers := []RunningContainerSummary{
+		{
+			ID:       "id-prod-legacy-blue",
+			Names:    []string{"orders-api-blue"},
+			State:    "running",
+			Labels:   map[string]string{"flarelens.service": "orders-api", "flarelens.slot": "blue", "flarelens.env": "prod"},
+			Networks: map[string][]string{"app-edge": {}, "app-prod": {}},
+		},
+		{
+			ID:       "id-uat-scoped-blue",
+			Names:    []string{"orders-api-uat-blue"},
+			State:    "running",
+			Labels:   map[string]string{"flarelens.service": "orders-api", "flarelens.slot": "blue", "flarelens.env": "uat"},
+			Networks: map[string][]string{"app-edge": {}, "app-uat": {}},
+		},
+	}
+
+	prodMatched := identifyServiceSlotContainers(sharedHostContainers, "orders-api", "orders-api", "prod", []string{"orders-api"}, []string{"app-edge", "app-prod"}, nil)
+	if len(prodMatched) != 1 || prodMatched[0].container.ID != "id-prod-legacy-blue" {
+		t.Fatalf("expected prod slot detection to match only prod container, got %+v", prodMatched)
+	}
+
+	uatMatched := identifyServiceSlotContainers(sharedHostContainers, "orders-api", "orders-api", "uat", []string{"orders-api"}, []string{"app-edge", "app-uat"}, nil)
+	if len(uatMatched) != 1 || uatMatched[0].container.ID != "id-uat-scoped-blue" {
+		t.Fatalf("expected uat slot detection to match only uat container, got %+v", uatMatched)
+	}
+
+	// 3. Verify SwitchRouteWithDomains isolates prod vs uat route files and scrubs cross-contaminated Host rules
+	routesDir := t.TempDir()
+	flipper := NewTraefikRouteFlipper(routesDir)
+
+	// Simulate a contaminated unprefixed route file that had both prod and uat domains merged
+	contaminatedPath := filepath.Join(routesDir, "workflow-svc.yaml")
+	contaminatedYAML := `http:
+  routers:
+    workflow-svc-router:
+      rule: "Host(` + "`workflow-uat.example.com`" + `) || Host(` + "`workflow.example.com`" + `)"
+      entryPoints:
+        - web
+      service: workflow-svc-service
+  services:
+    workflow-svc-service:
+      loadBalancer:
+        servers:
+          - url: "http://workflow-svc-blue:8086"
+`
+	if err := os.WriteFile(contaminatedPath, []byte(contaminatedYAML), 0644); err != nil {
+		t.Fatalf("write contaminated route: %v", err)
+	}
+
+	// Flip prod route -> must create/use prod-workflow-svc.yaml (or claim & scrub) and Flip uat route -> uat-workflow-svc.yaml
+	if err := flipper.SwitchRouteWithDomains("prod", "workflow-svc", "workflow-svc-prod-green", 8086, []string{"workflow.example.com"}); err != nil {
+		t.Fatalf("prod SwitchRouteWithDomains failed: %v", err)
+	}
+	if err := flipper.SwitchRouteWithDomains("uat", "workflow-svc", "workflow-svc-uat-blue", 8086, []string{"workflow-uat.example.com"}); err != nil {
+		t.Fatalf("uat SwitchRouteWithDomains failed: %v", err)
+	}
+
+	uatBytes, err := os.ReadFile(filepath.Join(routesDir, "uat-workflow-svc.yaml"))
+	if err != nil {
+		t.Fatalf("expected dedicated uat-workflow-svc.yaml to exist: %v", err)
+	}
+	uatStr := string(uatBytes)
+	if !strings.Contains(uatStr, "Host(`workflow-uat.example.com`)") || strings.Contains(uatStr, "Host(`workflow.example.com`)") {
+		t.Fatalf("expected uat-workflow-svc.yaml to route ONLY workflow-uat.example.com, got:\n%s", uatStr)
+	}
+	if !strings.Contains(uatStr, "http://workflow-svc-uat-blue:8086") {
+		t.Fatalf("expected uat upstream http://workflow-svc-uat-blue:8086, got:\n%s", uatStr)
+	}
+
+	// Ensure no remaining file still double-binds workflow-uat.example.com alongside workflow.example.com
+	entries, _ := os.ReadDir(routesDir)
+	prodFound := false
+	for _, entry := range entries {
+		raw, _ := os.ReadFile(filepath.Join(routesDir, entry.Name()))
+		txt := string(raw)
+		if strings.Contains(txt, "Host(`workflow.example.com`)") {
+			prodFound = true
+			if strings.Contains(txt, "Host(`workflow-uat.example.com`)") {
+				t.Fatalf("file %s still cross-binds both prod and uat domains:\n%s", entry.Name(), txt)
+			}
+			if !strings.Contains(txt, "http://workflow-svc-prod-green:8086") {
+				t.Fatalf("expected prod route in %s to point at workflow-svc-prod-green:8086, got:\n%s", entry.Name(), txt)
+			}
+		}
+	}
+	if !prodFound {
+		t.Fatalf("expected prod domain workflow.example.com to remain actively routed")
+	}
+}

@@ -40,7 +40,7 @@ import (
 var activeBackupOps atomic.Int32
 
 var (
-	Version = "0.2.17"
+	Version = "0.2.18"
 	Commit  = "none"
 	Date    = "unknown"
 	BuiltBy = "unknown"

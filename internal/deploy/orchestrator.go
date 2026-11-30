@@ -373,8 +373,12 @@ func (o *Orchestrator) Deploy(ctx context.Context, req DeployRequest) DeployResp
 		profile.Workers,
 	)
 
+	slotKey := slotStateKey(envName, baseServiceName)
 	o.mu.Lock()
-	knownSlot, hasKnown := o.activeSlots[req.Service]
+	knownSlot, hasKnown := o.activeSlots[slotKey]
+	if !hasKnown {
+		knownSlot, hasKnown = o.activeSlots[req.Service]
+	}
 	currentSlot := detectActiveServiceSlot(
 		matchedSlots,
 		allContainers,
@@ -386,8 +390,6 @@ func (o *Orchestrator) Deploy(ctx context.Context, req DeployRequest) DeployResp
 	if len(matchedSlots) == 0 && !hasKnown {
 		// Backwards-compatible direct name lookup when container listing is unavailable (e.g. unit test mocks)
 		if id, _ := o.runner.FindContainerIDByName(ctx, slotGreenName); id != "" {
-			currentSlot = SlotGreen
-		} else if id, _ := o.runner.FindContainerIDByName(ctx, fmt.Sprintf("%s-green", req.Service)); id != "" {
 			currentSlot = SlotGreen
 		} else if id, _ := o.runner.FindContainerIDByName(ctx, slotBlueName); id != "" {
 			currentSlot = SlotBlue
@@ -429,8 +431,8 @@ func (o *Orchestrator) Deploy(ctx context.Context, req DeployRequest) DeployResp
 			req.Domain = fmt.Sprintf("pr-%d-%s.mesh", req.PRNumber, req.Service)
 		}
 	} else {
-		candidateName = fmt.Sprintf("%s-%s", req.Service, candidateSlot)
-		prevName = fmt.Sprintf("%s-%s", req.Service, currentSlot)
+		candidateName = envScopedSlotContainerName(baseServiceName, envName, candidateSlot)
+		prevName = envScopedSlotContainerName(baseServiceName, envName, currentSlot)
 	}
 
 	o.emitProgress(req, "pulling", fmt.Sprintf("Pulling candidate image: %s", req.Image), 15)
@@ -664,7 +666,11 @@ func (o *Orchestrator) Deploy(ctx context.Context, req DeployRequest) DeployResp
 	// 9. Optional Canary Soak Phase
 	if req.CanaryWeight > 0 && req.CanaryWeight < 100 && len(effectiveDomains) > 0 {
 		o.emitProgress(req, "canary", fmt.Sprintf("Candidate healthy! Starting canary soak: %d%% candidate, %d%% live", req.CanaryWeight, 100-req.CanaryWeight), 75)
-		if err := o.traefik.SetCanaryRouteWithDomains(baseServiceName, effectiveDomains, currentPort, candidatePort, req.CanaryWeight); err != nil {
+		canaryRouteKey := baseServiceName
+		if envName != "" {
+			canaryRouteKey = fmt.Sprintf("%s-%s", envName, baseServiceName)
+		}
+		if err := o.traefik.SetCanaryRouteWithDomains(canaryRouteKey, effectiveDomains, currentPort, candidatePort, req.CanaryWeight); err != nil {
 			o.logger.Error("Failed to configure canary route", "error", err)
 			_ = o.runner.StopContainer(ctx, containerID, 2)
 			_ = o.runner.RemoveContainer(ctx, containerID)
@@ -734,9 +740,9 @@ func (o *Orchestrator) Deploy(ctx context.Context, req DeployRequest) DeployResp
 		}
 	}
 
-	// Update active slot and active host port in memory
+	// Update active slot and active host port in memory (strictly scoped per env:service)
 	o.mu.Lock()
-	o.activeSlots[req.Service] = candidateSlot
+	o.activeSlots[slotKey] = candidateSlot
 	o.activePorts[fmt.Sprintf("%s:%s", envName, baseServiceName)] = candidatePort
 	o.mu.Unlock()
 
@@ -1179,7 +1185,8 @@ func (o *Orchestrator) ReconcileActiveAliases(ctx context.Context) {
 			}
 		}
 
-		byService[service] = append(byService[service], slotCandidate{
+		stateKey := slotStateKey(envName, service)
+		byService[stateKey] = append(byService[stateKey], slotCandidate{
 			containerID:     c.ID,
 			name:            primaryName,
 			service:         service,
@@ -1191,11 +1198,11 @@ func (o *Orchestrator) ReconcileActiveAliases(ctx context.Context) {
 		})
 	}
 
-	for service, candidates := range byService {
+	for stateKey, candidates := range byService {
 		chosen := candidates[0]
 		if len(candidates) > 1 {
 			o.mu.RLock()
-			knownSlot, hasKnown := o.activeSlots[service]
+			knownSlot, hasKnown := o.activeSlots[stateKey]
 			o.mu.RUnlock()
 
 			selected := false
@@ -1238,8 +1245,8 @@ func (o *Orchestrator) ReconcileActiveAliases(ctx context.Context) {
 		}
 
 		o.mu.Lock()
-		if _, exists := o.activeSlots[service]; !exists {
-			o.activeSlots[service] = chosen.slot
+		if _, exists := o.activeSlots[stateKey]; !exists {
+			o.activeSlots[stateKey] = chosen.slot
 		}
 		o.mu.Unlock()
 	}
@@ -1272,6 +1279,25 @@ func (o *Orchestrator) TeardownPreview(ctx context.Context, req TeardownRequest)
 		"pr_number", req.PRNumber,
 	)
 	return nil
+}
+
+func slotStateKey(envName, baseServiceName string) string {
+	base := canonicalServiceName(baseServiceName)
+	if strings.TrimSpace(envName) == "" {
+		return base
+	}
+	return normalizeEnvShort(envName) + ":" + base
+}
+
+func envScopedSlotContainerName(baseServiceName, envName string, slot Slot) string {
+	prefix := strings.TrimSpace(baseServiceName)
+	if strings.TrimSpace(envName) != "" {
+		normEnv := normalizeEnvShort(envName)
+		if normEnv != "" && !strings.HasSuffix(strings.ToLower(prefix), "-"+normEnv) {
+			prefix = fmt.Sprintf("%s-%s", prefix, normEnv)
+		}
+	}
+	return fmt.Sprintf("%s-%s", prefix, slot)
 }
 
 func (o *Orchestrator) portForSlot(s Slot, portBlue, portGreen int) int {
@@ -1574,11 +1600,7 @@ func identifyServiceSlotContainers(
 
 		// Guard cross-environment matches on non-labeled containers using network overlap when available
 		if len(targetNetworks) > 0 && len(c.Networks) > 0 && !sharesTargetNetwork(c.Networks, targetNetworks) {
-			isCanonicalDirect := lowerPrimary == strings.ToLower(serviceName)+"-blue" ||
-				lowerPrimary == strings.ToLower(serviceName)+"-green"
-			if !isCanonicalDirect {
-				continue
-			}
+			continue
 		}
 
 		out = append(out, matchedSlotContainer{
@@ -1902,11 +1924,12 @@ func (o *Orchestrator) ResolveLocalEndpointTarget(
 		return "", fmt.Errorf("no local port resolved for singleton %s", targetName)
 	}
 
+	slotKey := slotStateKey(envShort, baseSvc)
 	o.mu.RLock()
 	activePort := o.activePorts[fmt.Sprintf("%s:%s", envShort, baseSvc)]
-	activeSlot := o.activeSlots[service]
+	activeSlot := o.activeSlots[slotKey]
 	if activeSlot == "" {
-		activeSlot = o.activeSlots[baseSvc]
+		activeSlot = o.activeSlots[service]
 	}
 	o.mu.RUnlock()
 
@@ -1915,11 +1938,15 @@ func (o *Orchestrator) ResolveLocalEndpointTarget(
 	}
 
 	candidates := []string{
-		fmt.Sprintf("%s-%s", service, cmp.Or(string(activeSlot), "blue")),
-		fmt.Sprintf("%s-blue", service),
-		fmt.Sprintf("%s-green", service),
+		envScopedSlotContainerName(baseSvc, envShort, cmp.Or(activeSlot, SlotBlue)),
 		fmt.Sprintf("%s-%s-blue", baseSvc, envShort),
 		fmt.Sprintf("%s-%s-green", baseSvc, envShort),
+	}
+	if envShort == "" {
+		candidates = append(candidates,
+			fmt.Sprintf("%s-blue", service),
+			fmt.Sprintf("%s-green", service),
+		)
 	}
 	for _, name := range dedupeNonEmptyStrings(candidates) {
 		detail, err := o.runner.InspectContainerDetail(ctx, name)
@@ -1970,8 +1997,11 @@ func (o *Orchestrator) DecommissionService(ctx context.Context, req Decommission
 		if len(remoteURLs) > 0 && len(req.Domains) > 0 {
 			_ = o.traefik.SyncMultiNodeRoute(envShort, baseSvc, req.Domains, remoteURLs, req.HealthPath)
 		} else {
-			_ = o.traefik.RemoveRoute(fmt.Sprintf("%s-%s", envShort, baseSvc))
-			_ = o.traefik.RemoveRoute(baseSvc)
+			if envShort != "" {
+				_ = o.traefik.RemoveRoute(fmt.Sprintf("%s-%s", envShort, baseSvc))
+			} else {
+				_ = o.traefik.RemoveRoute(baseSvc)
+			}
 		}
 	}
 
@@ -1984,15 +2014,30 @@ func (o *Orchestrator) DecommissionService(ctx context.Context, req Decommission
 	}
 
 	removed := make([]string, 0, 4)
-	candidateNames := dedupeNonEmptyStrings([]string{
+	candidateNames := []string{
 		req.ContainerName,
-		fmt.Sprintf("%s-blue", req.Service),
-		fmt.Sprintf("%s-green", req.Service),
 		fmt.Sprintf("%s-%s-blue", baseSvc, envShort),
 		fmt.Sprintf("%s-%s-green", baseSvc, envShort),
-	})
+	}
+	if envShort == "" {
+		candidateNames = append(candidateNames,
+			fmt.Sprintf("%s-blue", req.Service),
+			fmt.Sprintf("%s-green", req.Service),
+		)
+	}
+	candidateNames = dedupeNonEmptyStrings(candidateNames)
 
 	for _, name := range candidateNames {
+		if detail, _ := o.runner.InspectContainerDetail(ctx, name); detail != nil {
+			if lblEnv := normalizeEnvShort(detail.Labels["flarelens.env"]); lblEnv != "" && envShort != "" && lblEnv != envShort {
+				continue
+			}
+			_ = o.runner.StopContainer(ctx, detail.ID, 10)
+			if err := o.runner.RemoveContainer(ctx, detail.ID); err == nil {
+				removed = append(removed, name)
+			}
+			continue
+		}
 		if id, _ := o.runner.FindContainerIDByName(ctx, name); id != "" {
 			_ = o.runner.StopContainer(ctx, id, 10)
 			if err := o.runner.RemoveContainer(ctx, id); err == nil {
@@ -2020,8 +2065,11 @@ func (o *Orchestrator) DecommissionService(ctx context.Context, req Decommission
 	}
 
 	o.mu.Lock()
-	delete(o.activeSlots, req.Service)
-	delete(o.activeSlots, baseSvc)
+	delete(o.activeSlots, slotStateKey(envShort, baseSvc))
+	if envShort == "" {
+		delete(o.activeSlots, req.Service)
+		delete(o.activeSlots, baseSvc)
+	}
 	delete(o.activePorts, fmt.Sprintf("%s:%s", envShort, baseSvc))
 	o.mu.Unlock()
 

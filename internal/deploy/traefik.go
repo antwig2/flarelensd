@@ -68,28 +68,34 @@ func (t *TraefikRouteFlipper) SwitchRouteWithDomains(stack, service, targetHost 
 	cleanDomains := dedupeNonEmptyStrings(domains)
 	targetURL := fmt.Sprintf("http://%s:%d", targetHost, targetPort)
 
+	cleanStack := strings.ToLower(strings.TrimSpace(stack))
 	names := dedupeNonEmptyStrings(append([]string{service}, aliases...))
-	candidates := make([]string, 0, len(names)*4)
+	candidates := make([]string, 0, len(names)*2)
 	for _, name := range names {
-		candidates = append(candidates,
-			filepath.Join(t.dynamicDir, fmt.Sprintf("%s-%s.yml", stack, name)),
-			filepath.Join(t.dynamicDir, fmt.Sprintf("%s-%s.yaml", stack, name)),
-			filepath.Join(t.dynamicDir, fmt.Sprintf("%s.yml", name)),
-			filepath.Join(t.dynamicDir, fmt.Sprintf("%s.yaml", name)),
-		)
+		if cleanStack != "" {
+			candidates = append(candidates,
+				filepath.Join(t.dynamicDir, fmt.Sprintf("%s-%s.yml", cleanStack, name)),
+				filepath.Join(t.dynamicDir, fmt.Sprintf("%s-%s.yaml", cleanStack, name)),
+			)
+		} else {
+			candidates = append(candidates,
+				filepath.Join(t.dynamicDir, fmt.Sprintf("%s.yml", name)),
+				filepath.Join(t.dynamicDir, fmt.Sprintf("%s.yaml", name)),
+			)
+		}
 	}
 
 	for _, p := range candidates {
 		if updated, err := updateTraefikRouteFileURL(p, targetURL, cleanDomains...); err == nil && updated {
-			// Clean up any stray fallback route file previously written in parent dir when dynamicDir ends with /routes
-			if filepath.Base(t.dynamicDir) == "routes" {
-				_ = os.Remove(filepath.Join(filepath.Dir(t.dynamicDir), fmt.Sprintf("%s-%s.yaml", stack, service)))
+			if filepath.Base(t.dynamicDir) == "routes" && cleanStack != "" {
+				_ = os.Remove(filepath.Join(filepath.Dir(t.dynamicDir), fmt.Sprintf("%s-%s.yaml", cleanStack, service)))
 			}
+			t.scrubDomainsFromOtherRouteFiles(p, cleanDomains)
 			return nil
 		}
 	}
 
-	// Fallback: scan existing dynamic route files for matching Host(`domain`) rule
+	// Fallback: scan existing dynamic route files for matching Host(`domain`) rule (never crossing into a different stack prefix)
 	if len(cleanDomains) > 0 {
 		if entries, err := os.ReadDir(t.dynamicDir); err == nil {
 			for _, entry := range entries {
@@ -100,6 +106,9 @@ func (t *TraefikRouteFlipper) SwitchRouteWithDomains(stack, service, targetHost 
 				if !strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".yaml") {
 					continue
 				}
+				if cleanStack != "" && !strings.HasPrefix(strings.ToLower(name), cleanStack+"-") {
+					continue
+				}
 				fullPath := filepath.Join(t.dynamicDir, name)
 				data, err := os.ReadFile(fullPath)
 				if err != nil {
@@ -108,13 +117,14 @@ func (t *TraefikRouteFlipper) SwitchRouteWithDomains(stack, service, targetHost 
 				text := string(data)
 				matched := false
 				for _, d := range cleanDomains {
-					if strings.Contains(text, d) {
+					if containsExactHostDomain(text, d) {
 						matched = true
 						break
 					}
 				}
 				if matched {
 					if updated, err := updateTraefikRouteFileURL(fullPath, targetURL, cleanDomains...); err == nil && updated {
+						t.scrubDomainsFromOtherRouteFiles(fullPath, cleanDomains)
 						return nil
 					}
 				}
@@ -126,10 +136,110 @@ func (t *TraefikRouteFlipper) SwitchRouteWithDomains(stack, service, targetHost 
 	if len(cleanDomains) == 0 {
 		return fmt.Errorf("cannot create Traefik route for %s-%s: domain is empty", stack, service)
 	}
-	if targetHost != "" && targetHost != "127.0.0.1" {
-		return t.flipRouteURLWithDomains(fmt.Sprintf("%s-%s", stack, service), cleanDomains, targetURL)
+	routeKey := service
+	if cleanStack != "" {
+		routeKey = fmt.Sprintf("%s-%s", cleanStack, service)
 	}
-	return t.FlipRouteWithDomains(fmt.Sprintf("%s-%s", stack, service), cleanDomains, targetPort)
+	var writeErr error
+	if targetHost != "" && targetHost != "127.0.0.1" {
+		writeErr = t.flipRouteURLWithDomains(routeKey, cleanDomains, targetURL)
+	} else {
+		writeErr = t.FlipRouteWithDomains(routeKey, cleanDomains, targetPort)
+	}
+	if writeErr == nil {
+		t.scrubDomainsFromOtherRouteFiles(filepath.Join(t.dynamicDir, fmt.Sprintf("%s.yaml", routeKey)), cleanDomains)
+	}
+	return writeErr
+}
+
+func containsExactHostDomain(content, domain string) bool {
+	if domain == "" {
+		return false
+	}
+	return strings.Contains(content, "Host(`"+domain+"`)") ||
+		strings.Contains(content, `Host("`+domain+`")`) ||
+		strings.Contains(content, "Host('"+domain+"')")
+}
+
+// scrubDomainsFromOtherRouteFiles removes accidentally merged Host(`<domain>`) clauses from sibling route files
+// so `uat` and `prod` domains never remain double-bound in a single Traefik router.
+func (t *TraefikRouteFlipper) scrubDomainsFromOtherRouteFiles(activePath string, domains []string) {
+	if len(domains) == 0 {
+		return
+	}
+	entries, err := os.ReadDir(t.dynamicDir)
+	if err != nil {
+		return
+	}
+	cleanActive := filepath.Clean(activePath)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".yaml") {
+			continue
+		}
+		fullPath := filepath.Clean(filepath.Join(t.dynamicDir, name))
+		if fullPath == cleanActive {
+			continue
+		}
+		raw, rErr := os.ReadFile(fullPath)
+		if rErr != nil {
+			continue
+		}
+		orig := string(raw)
+		hasAny := false
+		for _, d := range domains {
+			if containsExactHostDomain(orig, d) {
+				hasAny = true
+				break
+			}
+		}
+		if !hasAny {
+			continue
+		}
+		loc := traefikRuleLineRe.FindStringSubmatchIndex(orig)
+		if loc == nil {
+			continue
+		}
+		prefix := orig[loc[2]:loc[3]]
+		openQuote := orig[loc[4]:loc[5]]
+		expr := strings.TrimSpace(orig[loc[6]:loc[7]])
+		closeQuote := orig[loc[8]:loc[9]]
+
+		var kept []string
+		removedAny := false
+		for p := range strings.SplitSeq(expr, "||") {
+			trimmedPart := strings.TrimSpace(p)
+			drop := false
+			for _, d := range domains {
+				if containsExactHostDomain(trimmedPart, d) {
+					drop = true
+					removedAny = true
+					break
+				}
+			}
+			if !drop && trimmedPart != "" {
+				kept = append(kept, trimmedPart)
+			}
+		}
+		if len(kept) == 0 {
+			_ = os.Remove(fullPath)
+			continue
+		}
+		if !removedAny {
+			continue
+		}
+		newLine := fmt.Sprintf("%s%s%s%s", prefix, openQuote, strings.Join(kept, " || "), closeQuote)
+		updated := orig[:loc[0]] + newLine + orig[loc[1]:]
+		tmp := fullPath + ".tmp"
+		if os.WriteFile(tmp, []byte(updated), 0644) == nil {
+			_ = os.Rename(tmp, fullPath)
+		} else {
+			_ = os.Remove(tmp)
+		}
+	}
 }
 
 func ensureDomainsInTraefikRule(content string, domains []string) string {
