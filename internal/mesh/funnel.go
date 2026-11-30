@@ -45,6 +45,8 @@ type FunnelOptions struct {
 	PublicKey      string
 	SSHKeyPath     string
 	CloudflaredBin string // Optional explicit path to `cloudflared` binary
+	Inspect        bool   // Enable local http://127.0.0.1:4040 Webhook Request Inspector UI & 1-click replay buffer
+	InspectAddr    string // Optional loopback address override (default: "127.0.0.1:4040")
 	Quiet          bool
 	Output         io.Writer
 	HTTPClient     *http.Client
@@ -173,6 +175,19 @@ func NewLocalFunnelHandler(
 	hostHeaderMode string,
 	logOut io.Writer,
 ) (http.Handler, error) {
+	return NewLocalFunnelHandlerWithInspector(localHost, localPort, basicAuth, hostHeaderMode, logOut, nil)
+}
+
+// NewLocalFunnelHandlerWithInspector constructs the local Funnel reverse proxy and attaches an optional
+// WebhookInspector after Basic Auth verification so captured payloads preserve exact raw bytes for HMAC verification.
+func NewLocalFunnelHandlerWithInspector(
+	localHost string,
+	localPort int,
+	basicAuth string,
+	hostHeaderMode string,
+	logOut io.Writer,
+	inspector *WebhookInspector,
+) (http.Handler, error) {
 	targetURL, err := url.Parse(fmt.Sprintf("http://%s", net.JoinHostPort(cmp.Or(localHost, "127.0.0.1"), strconv.Itoa(localPort))))
 	if err != nil {
 		return nil, err
@@ -216,6 +231,11 @@ func NewLocalFunnelHandler(
 	}
 	logOut = wrapSyncWriter(logOut)
 
+	var coreProxy http.Handler = rp
+	if inspector != nil {
+		coreProxy = inspector.WrapHandler(rp)
+	}
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		if hasAuth {
@@ -234,7 +254,7 @@ func NewLocalFunnelHandler(
 		}
 
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		rp.ServeHTTP(rec, r)
+		coreProxy.ServeHTTP(rec, r)
 		if logOut != nil {
 			_, _ = fmt.Fprintf(logOut, "  %s  %-6s %-34s %d %s  (%.1fms)\n",
 				start.Format("15:04:05"),
@@ -326,7 +346,30 @@ func RunFunnel(ctx context.Context, opts FunnelOptions) error {
 		return errors.New("not logged into FlareLens mesh (run 'sudo flarelensd login --control https://<your-control-plane>' first, or pass --control)")
 	}
 
-	handler, err := NewLocalFunnelHandler(localHost, opts.LocalPort, opts.BasicAuth, opts.HostHeader, logOut)
+	var inspector *WebhookInspector
+	var inspectorURL string
+	if opts.Inspect || strings.TrimSpace(opts.InspectAddr) != "" {
+		ins, insErr := NewWebhookInspector(InspectorConfig{
+			ListenAddr:     cmp.Or(strings.TrimSpace(opts.InspectAddr), DefaultInspectAddr),
+			AllowAutoPort:  strings.TrimSpace(opts.InspectAddr) == "",
+			TargetHost:     localHost,
+			TargetPort:     opts.LocalPort,
+			HostHeaderMode: opts.HostHeader,
+			LogOut:         logOut,
+		})
+		if insErr != nil {
+			return insErr
+		}
+		boundURL, startErr := ins.Start(ctx)
+		if startErr != nil {
+			return fmt.Errorf("failed to start webhook inspector: %w", startErr)
+		}
+		defer ins.Close()
+		inspector = ins
+		inspectorURL = boundURL
+	}
+
+	handler, err := NewLocalFunnelHandlerWithInspector(localHost, opts.LocalPort, opts.BasicAuth, opts.HostHeader, logOut, inspector)
 	if err != nil {
 		return err
 	}
@@ -362,6 +405,8 @@ func RunFunnel(ctx context.Context, opts FunnelOptions) error {
 			pubKey,
 			sshKeyPath,
 			handler,
+			inspector,
+			inspectorURL,
 			httpClient,
 			out,
 		)
@@ -456,11 +501,18 @@ func RunFunnel(ctx context.Context, opts FunnelOptions) error {
 		authSummary = "HTTP Basic Auth enabled"
 	}
 
+	if inspector != nil {
+		inspector.SetTunnelInfo(publicURL, "mesh")
+	}
+
 	_, _ = fmt.Fprintln(out, "================================================================")
 	_, _ = fmt.Fprintln(out, "  🌐 FlareLens Public HTTPS Funnel (WireGuard + Traefik)")
 	_, _ = fmt.Fprintln(out, "================================================================")
 	_, _ = fmt.Fprintf(out, "  • Public URL   : %s\n", publicURL)
 	_, _ = fmt.Fprintf(out, "  • Forwarding   : %s -> http://%s:%d\n", publicURL, localHost, opts.LocalPort)
+	if inspectorURL != "" {
+		_, _ = fmt.Fprintf(out, "  • Web Inspector: %s (live capture & 1-click replay)\n", inspectorURL)
+	}
 	_, _ = fmt.Fprintf(out, "  • Mesh Socket  : %s:%d (gateway: %s)\n", listenIP, assignedMeshPort, cmp.Or(createRes.Tunnel.NodeID, "auto"))
 	_, _ = fmt.Fprintf(out, "  • Access Guard : %s\n", authSummary)
 	_, _ = fmt.Fprintln(out, "----------------------------------------------------------------")
@@ -575,6 +627,8 @@ func tryRunCloudflareEdgeFunnel(
 	pubKey string,
 	sshKeyPath string,
 	handler http.Handler,
+	inspector *WebhookInspector,
+	inspectorURL string,
 	httpClient *http.Client,
 	out io.Writer,
 ) (bool, error) {
@@ -694,11 +748,18 @@ func tryRunCloudflareEdgeFunnel(
 		popSummary = fmt.Sprintf("%s • Zero VPS Hop", popSummary)
 	}
 
+	if inspector != nil {
+		inspector.SetTunnelInfo(publicURL, "cf_edge")
+	}
+
 	_, _ = fmt.Fprintln(out, "================================================================")
 	_, _ = fmt.Fprintln(out, "  ⚡ FlareLens Direct Edge HTTPS Funnel (Cloudflare QUIC)")
 	_, _ = fmt.Fprintln(out, "================================================================")
 	_, _ = fmt.Fprintf(out, "  • Public URL   : %s\n", publicURL)
 	_, _ = fmt.Fprintf(out, "  • Forwarding   : %s -> http://%s:%d\n", publicURL, localHost, opts.LocalPort)
+	if inspectorURL != "" {
+		_, _ = fmt.Fprintf(out, "  • Web Inspector: %s (live capture & 1-click replay)\n", inspectorURL)
+	}
 	_, _ = fmt.Fprintf(out, "  • Edge Path    : %s\n", popSummary)
 	_, _ = fmt.Fprintf(out, "  • Access Guard : %s\n", authSummary)
 	_, _ = fmt.Fprintln(out, "----------------------------------------------------------------")

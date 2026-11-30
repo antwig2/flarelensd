@@ -1,0 +1,1277 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>FlareLens Webhook Inspector</title>
+  <style>
+    :root {
+      --bg-light: #f8fafc;
+      --bg-dark: #0b0f19;
+      --surface-light: #ffffff;
+      --surface-dark: #111827;
+      --surface-muted-light: #f1f5f9;
+      --surface-muted-dark: #1e293b;
+      --border-light: #cbd5e1;
+      --border-dark: #283548;
+      --text-light: #0f172a;
+      --text-dark: #f1f5f9;
+      --muted-light: #475569;
+      --muted-dark: #94a3b8;
+      --accent-light: #c2410c;
+      --accent-dark: #fb923c;
+      --accent-bg-light: #fff7ed;
+      --accent-bg-dark: #2a180d;
+      --ok-light: #15803d;
+      --ok-dark: #4ade80;
+      --ok-bg-light: #dcfce7;
+      --ok-bg-dark: #052e16;
+      --warn-light: #b45309;
+      --warn-dark: #fbbf24;
+      --warn-bg-light: #fef3c7;
+      --warn-bg-dark: #3b2106;
+      --err-light: #b91c1c;
+      --err-dark: #f87171;
+      --err-bg-light: #fee2e2;
+      --err-bg-dark: #3b0d0d;
+      --scroll-track-light: #e2e8f0;
+      --scroll-track-dark: #111827;
+      --scroll-thumb-light: #64748b;
+      --scroll-thumb-dark: #64748b;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-muted: var(--surface-muted-light);
+      --border: var(--border-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --accent: var(--accent-light);
+      --accent-bg: var(--accent-bg-light);
+      --ok: var(--ok-light);
+      --ok-bg: var(--ok-bg-light);
+      --warn: var(--warn-light);
+      --warn-bg: var(--warn-bg-light);
+      --err: var(--err-light);
+      --err-bg: var(--err-bg-light);
+      --scrollbar-track: var(--scroll-track-light);
+      --scrollbar-thumb: var(--scroll-thumb-light);
+
+      @media (prefers-color-scheme: dark) {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-muted: var(--surface-muted-dark);
+        --border: var(--border-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --accent: var(--accent-dark);
+        --accent-bg: var(--accent-bg-dark);
+        --ok: var(--ok-dark);
+        --ok-bg: var(--ok-bg-dark);
+        --warn: var(--warn-dark);
+        --warn-bg: var(--warn-bg-dark);
+        --err: var(--err-dark);
+        --err-bg: var(--err-bg-dark);
+        --scrollbar-track: var(--scroll-track-dark);
+        --scrollbar-thumb: var(--scroll-thumb-dark);
+      }
+
+      @supports (color: light-dark(white, black)) {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-muted: light-dark(var(--surface-muted-light), var(--surface-muted-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+        --accent-bg: light-dark(var(--accent-bg-light), var(--accent-bg-dark));
+        --ok: light-dark(var(--ok-light), var(--ok-dark));
+        --ok-bg: light-dark(var(--ok-bg-light), var(--ok-bg-dark));
+        --warn: light-dark(var(--warn-light), var(--warn-dark));
+        --warn-bg: light-dark(var(--warn-bg-light), var(--warn-bg-dark));
+        --err: light-dark(var(--err-light), var(--err-dark));
+        --err-bg: light-dark(var(--err-bg-light), var(--err-bg-dark));
+        --scrollbar-track: light-dark(var(--scroll-track-light), var(--scroll-track-dark));
+        --scrollbar-thumb: light-dark(var(--scroll-thumb-light), var(--scroll-thumb-dark));
+      }
+
+      color-scheme: light dark;
+      accent-color: var(--accent);
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    @supports not (scrollbar-color: auto) {
+      ::-webkit-scrollbar {
+        width: 12px;
+        height: 12px;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb);
+      }
+      ::-webkit-scrollbar-track {
+        background: var(--scrollbar-track);
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.9375rem;
+      line-height: 1.45;
+    }
+
+    header.topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem 1rem;
+      padding: 0.75rem 1.25rem;
+      background: var(--surface);
+      border-block-end: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-weight: 700;
+      font-size: 1rem;
+    }
+
+    .brand-mark {
+      display: inline-grid;
+      place-items: center;
+      inline-size: 1.75rem;
+      block-size: 1.75rem;
+      border-radius: 0.45rem;
+      background: var(--accent-bg);
+      color: var(--accent);
+      border: 1px solid var(--border);
+      font-size: 0.95rem;
+    }
+
+    .tunnel-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8125rem;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.2rem 0.55rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.78rem;
+    }
+
+    .dot {
+      inline-size: 0.5rem;
+      block-size: 0.5rem;
+      border-radius: 50%;
+      background: var(--ok);
+    }
+
+    .dot.offline {
+      background: var(--warn);
+    }
+
+    button {
+      font: inherit;
+      font-size: 0.8125rem;
+      cursor: pointer;
+      border-radius: 0.45rem;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 0.4rem 0.75rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+
+    button:hover {
+      background: var(--surface-muted);
+    }
+
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    button.primary {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: transparent;
+      font-weight: 600;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      button.primary {
+        color: #0b0f19;
+      }
+    }
+
+    button.primary:hover {
+      filter: brightness(1.06);
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(19rem, 26rem) minmax(0, 1fr);
+      min-block-size: calc(100dvh - 3.6rem);
+    }
+
+    @media (max-width: 56rem) {
+      .workspace {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .sidebar {
+      border-inline-end: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      min-block-size: 0;
+    }
+
+    .filter-box {
+      padding: 0.75rem;
+      border-block-end: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+
+    .search-row {
+      display: flex;
+      gap: 0.45rem;
+    }
+
+    .search-row input[type="search"] {
+      flex: 1;
+      padding: 0.42rem 0.65rem;
+      border-radius: 0.45rem;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.8125rem;
+    }
+
+    .chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+    }
+
+    .chip {
+      padding: 0.18rem 0.55rem;
+      font-size: 0.75rem;
+      border-radius: 999px;
+    }
+
+    .chip[aria-pressed="true"] {
+      background: var(--accent-bg);
+      color: var(--accent);
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+
+    .req-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    .req-item {
+      width: 100%;
+      text-align: start;
+      border: 0;
+      border-block-end: 1px solid var(--border);
+      border-radius: 0;
+      padding: 0.7rem 0.85rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+      background: transparent;
+    }
+
+    .req-item[aria-current="true"] {
+      background: var(--accent-bg);
+      border-inline-start: 3px solid var(--accent);
+    }
+
+    .req-top,
+    .req-sub {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      width: 100%;
+    }
+
+    .req-left {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      min-inline-size: 0;
+    }
+
+    .method {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-weight: 700;
+      font-size: 0.75rem;
+    }
+
+    .path-text {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.8rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.1rem 0.42rem;
+      border-radius: 0.3rem;
+      font-size: 0.72rem;
+      font-weight: 600;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      border: 1px solid transparent;
+    }
+
+    .badge.s2xx {
+      color: var(--ok);
+      background: var(--ok-bg);
+    }
+
+    .badge.s3xx,
+    .badge.s4xx {
+      color: var(--warn);
+      background: var(--warn-bg);
+    }
+
+    .badge.s5xx {
+      color: var(--err);
+      background: var(--err-bg);
+    }
+
+    .badge.provider {
+      background: var(--surface-muted);
+      color: var(--muted);
+      border-color: var(--border);
+      text-transform: uppercase;
+    }
+
+    .meta-muted {
+      color: var(--muted);
+      font-size: 0.75rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .detail {
+      display: flex;
+      flex-direction: column;
+      min-inline-size: 0;
+      min-block-size: 0;
+    }
+
+    .empty-state {
+      margin: auto;
+      max-inline-size: 32rem;
+      text-align: center;
+      padding: 2rem;
+      color: var(--muted);
+    }
+
+    .detail-header {
+      padding: 1rem 1.25rem;
+      background: var(--surface);
+      border-block-end: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .detail-title {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.92rem;
+    }
+
+    .detail-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .notice {
+      margin: 0.75rem 1.25rem 0;
+      padding: 0.55rem 0.8rem;
+      border-radius: 0.45rem;
+      background: var(--warn-bg);
+      color: var(--warn);
+      border: 1px solid var(--border);
+      font-size: 0.8rem;
+    }
+
+    .tablist {
+      display: flex;
+      overflow-x: auto;
+      scroll-snap-type: inline proximity;
+      background: var(--surface);
+      border-block-end: 1px solid var(--border);
+      padding-inline: 1rem;
+      gap: 0.25rem;
+    }
+
+    .tablist [role="tab"] {
+      flex: none;
+      scroll-snap-align: start;
+      position: relative;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      padding: 0.7rem 0.9rem;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .tablist [role="tab"]:hover {
+      color: var(--text);
+      background: transparent;
+    }
+
+    .tablist [role="tab"][aria-selected="true"] {
+      color: var(--accent);
+    }
+
+    .tablist [role="tab"][aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--accent);
+    }
+
+    .panels-grid {
+      display: grid;
+      flex: 1;
+      min-block-size: 0;
+    }
+
+    .panels-grid > [role="tabpanel"] {
+      grid-area: 1 / 1;
+      min-inline-size: 0;
+    }
+
+    .panel-inner {
+      padding: 1rem 1.25rem 1.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .section-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.55rem;
+      overflow: hidden;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.55rem 0.85rem;
+      background: var(--surface-muted);
+      border-block-end: 1px solid var(--border);
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+    }
+
+    table.kv-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.8rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    table.kv-table th,
+    table.kv-table td {
+      text-align: start;
+      padding: 0.42rem 0.85rem;
+      border-block-end: 1px solid var(--border);
+      vertical-align: top;
+      word-break: break-word;
+    }
+
+    table.kv-table th {
+      inline-size: 16rem;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    table.kv-table tr.sig-row th,
+    table.kv-table tr.sig-row td {
+      background: var(--accent-bg);
+    }
+
+    pre.code-box {
+      color-scheme: dark;
+      accent-color: var(--accent);
+      margin: 0;
+      padding: 0.9rem 1rem;
+      background: #0d1321;
+      color: #e2e8f0;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.8rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: 8rem minmax(0, 1fr);
+      gap: 0.65rem;
+      padding: 0.9rem;
+    }
+
+    .form-grid label {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .form-grid .full {
+      grid-column: 1 / -1;
+    }
+
+    .form-grid input,
+    .form-grid select,
+    .form-grid textarea {
+      padding: 0.48rem 0.65rem;
+      border-radius: 0.45rem;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.8rem;
+    }
+
+    .form-grid textarea {
+      min-block-size: 9rem;
+      resize: vertical;
+    }
+
+    .toast {
+      position: fixed;
+      inset: auto 1.25rem 1.25rem auto;
+      padding: 0.55rem 0.9rem;
+      border-radius: 0.45rem;
+      background: var(--surface);
+      border: 1px solid var(--accent);
+      color: var(--text);
+      font-size: 0.8125rem;
+      box-shadow: 0 8px 24px rgb(0 0 0 / 0.2);
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">⚡</span>
+      <span>FlareLens Webhook Inspector</span>
+      <span class="pill" id="sse-pill"><span class="dot" id="sse-dot"></span><span id="sse-label">Live</span></span>
+    </div>
+    <div class="tunnel-bar">
+      <span class="pill" id="public-url-pill" title="Public HTTPS Tunnel URL">Connecting tunnel…</span>
+      <span aria-hidden="true">→</span>
+      <span class="pill" id="target-url-pill" title="Local Target Server">http://127.0.0.1</span>
+      <button type="button" id="copy-url-btn" hidden>Copy Public URL</button>
+      <button type="button" id="clear-btn">Clear Buffer</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="sidebar" aria-label="Captured webhook requests">
+      <div class="filter-box">
+        <div class="search-row">
+          <input type="search" id="search-input" placeholder="Filter path, event, header, or body…" aria-label="Filter captured requests">
+        </div>
+        <div class="chip-row" role="group" aria-label="Quick filters">
+          <button type="button" class="chip" data-filter="all" aria-pressed="true">All (<span id="count-all">0</span>)</button>
+          <button type="button" class="chip" data-filter="stripe" aria-pressed="false">Stripe</button>
+          <button type="button" class="chip" data-filter="paystack" aria-pressed="false">Paystack</button>
+          <button type="button" class="chip" data-filter="github" aria-pressed="false">GitHub</button>
+          <button type="button" class="chip" data-filter="errors" aria-pressed="false">4xx / 5xx</button>
+        </div>
+      </div>
+      <ul class="req-list" id="req-list"></ul>
+    </aside>
+
+    <section class="detail" id="detail-pane" aria-live="polite">
+      <div class="empty-state" id="empty-state">
+        <h2>Waiting for inbound webhooks…</h2>
+        <p>Send a Stripe, Paystack, GitHub, or HTTP request to your public HTTPS tunnel URL. Every payload and HMAC signature header is captured in memory for instant 1-click replay.</p>
+        <p class="meta-muted" id="empty-curl-hint"></p>
+      </div>
+
+      <div id="selected-view" hidden>
+        <div class="detail-header">
+          <div class="detail-title" id="detail-summary"></div>
+          <div class="detail-actions">
+            <button type="button" class="primary" id="replay-exact-btn" title="Replay exact raw bytes (Shortcut: R)">↻ Replay Exact Webhook</button>
+          </div>
+        </div>
+
+        <div class="notice" id="sig-notice" hidden></div>
+
+        <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Webhook exchange details" id="inspector-tablist">
+          <button type="button" role="tab" id="tab-request" aria-selected="true" focusgroupstart>Request</button>
+          <button type="button" role="tab" id="tab-response" aria-selected="false">Response</button>
+          <button type="button" role="tab" id="tab-replay" aria-selected="false">Edit &amp; Replay</button>
+          <button type="button" role="tab" id="tab-curl" aria-selected="false">cURL</button>
+        </div>
+
+        <div class="panels-grid">
+          <div role="tabpanel" id="panel-request" aria-labelledby="tab-request" tabindex="0">
+            <div class="panel-inner">
+              <div class="section-card">
+                <div class="section-head">
+                  <span id="req-body-title">Request Payload</span>
+                  <div>
+                    <button type="button" id="toggle-pretty-btn">Raw / Pretty</button>
+                    <button type="button" id="copy-req-body-btn">Copy Body</button>
+                  </div>
+                </div>
+                <pre class="code-box" id="req-body-box"></pre>
+              </div>
+              <div class="section-card">
+                <div class="section-head"><span>Request Headers</span></div>
+                <div class="table-wrap">
+                  <table class="kv-table"><tbody id="req-headers-tbody"></tbody></table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-response" aria-labelledby="tab-response" hidden="until-found">
+            <div class="panel-inner">
+              <div class="section-card">
+                <div class="section-head">
+                  <span id="resp-body-title">Response Body</span>
+                  <button type="button" id="copy-resp-body-btn">Copy Response</button>
+                </div>
+                <pre class="code-box" id="resp-body-box"></pre>
+              </div>
+              <div class="section-card">
+                <div class="section-head"><span>Response Headers</span></div>
+                <div class="table-wrap">
+                  <table class="kv-table"><tbody id="resp-headers-tbody"></tbody></table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-replay" aria-labelledby="tab-replay" hidden="until-found">
+            <div class="panel-inner">
+              <div class="section-card">
+                <div class="section-head">
+                  <span>Modify &amp; Replay to Local Server</span>
+                  <button type="button" class="primary" id="send-custom-replay-btn">↻ Send Modified Request</button>
+                </div>
+                <div class="form-grid">
+                  <label>Method
+                    <select id="edit-method">
+                      <option>POST</option>
+                      <option>PUT</option>
+                      <option>PATCH</option>
+                      <option>GET</option>
+                      <option>DELETE</option>
+                    </select>
+                  </label>
+                  <label>Request URI
+                    <input type="text" id="edit-path">
+                  </label>
+                  <label class="full">Override Headers (JSON object, optional)
+                    <textarea id="edit-headers" spellcheck="false"></textarea>
+                  </label>
+                  <label class="full">Payload Body (note: editing payload bytes invalidates provider HMAC signatures unless your local handler skips verification in dev)
+                    <textarea id="edit-body" spellcheck="false"></textarea>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-curl" aria-labelledby="tab-curl" hidden="until-found">
+            <div class="panel-inner">
+              <div class="section-card">
+                <div class="section-head">
+                  <span>Reproducible cURL Command (Local Target)</span>
+                  <button type="button" id="copy-curl-btn">Copy cURL</button>
+                </div>
+                <pre class="code-box" id="curl-box"></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script>
+    (() => {
+      const state = {
+        info: { public_url: '', target_url: '', mode: '' },
+        requests: [],
+        selectedId: null,
+        filterChip: 'all',
+        search: '',
+        prettyJson: true,
+      };
+
+      const el = (id) => document.getElementById(id);
+      const reqListEl = el('req-list');
+      const emptyStateEl = el('empty-state');
+      const selectedViewEl = el('selected-view');
+      const toastEl = el('toast');
+      let toastTimer = null;
+
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.hidden = false;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2400);
+      }
+
+      function statusClass(code) {
+        if (code >= 500) return 's5xx';
+        if (code >= 400) return 's4xx';
+        if (code >= 300) return 's3xx';
+        return 's2xx';
+      }
+
+      function formatBytes(n) {
+        if (!n || n < 1024) return `${n || 0} B`;
+        if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+        return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+      }
+
+      function formatTime(iso) {
+        try {
+          return new Date(iso).toLocaleTimeString([], { hour12: false });
+        } catch {
+          return '';
+        }
+      }
+
+      function formatBody(raw) {
+        if (!raw) return '(empty body)';
+        if (!state.prettyJson) return raw;
+        try {
+          return JSON.stringify(JSON.parse(raw), null, 2);
+        } catch {
+          return raw;
+        }
+      }
+
+      function escapeShSingle(s) {
+        return `'${String(s).replace(/'/g, `'\\''`)}'`;
+      }
+
+      function buildCurl(req) {
+        const base = state.info.target_url || 'http://127.0.0.1:3000';
+        const lines = [`curl -i -X ${req.method} ${escapeShSingle(base + (req.request_uri || req.path || '/'))}`];
+        const headers = req.request_headers || {};
+        for (const key of Object.keys(headers).sort()) {
+          const low = key.toLowerCase();
+          if (low === 'content-length' || low === 'host' || low === 'connection') continue;
+          for (const val of headers[key] || []) {
+            lines.push(`  -H ${escapeShSingle(`${key}: ${val}`)}`);
+          }
+        }
+        if (req.request_body && !req.request_is_binary) {
+          lines.push(`  --data-raw ${escapeShSingle(req.request_body)}`);
+        }
+        return lines.join(' \\\n');
+      }
+
+      function updateTunnelHeader() {
+        const pubPill = el('public-url-pill');
+        const copyBtn = el('copy-url-btn');
+        if (state.info.public_url) {
+          pubPill.textContent = state.info.public_url;
+          copyBtn.hidden = false;
+          el('empty-curl-hint').textContent = `Try: curl -X POST ${state.info.public_url}/webhook -H "Content-Type: application/json" -d '{"event":"charge.success"}'`;
+        } else {
+          pubPill.textContent = 'Tunnel initializing…';
+          copyBtn.hidden = true;
+        }
+        if (state.info.target_url) {
+          el('target-url-pill').textContent = state.info.target_url;
+        }
+      }
+
+      function matchesFilters(r) {
+        if (state.filterChip === 'errors' && r.status < 400) return false;
+        if (state.filterChip !== 'all' && state.filterChip !== 'errors' && r.provider !== state.filterChip) {
+          return false;
+        }
+        if (!state.search) return true;
+        const q = state.search.toLowerCase();
+        const hay = `${r.method} ${r.request_uri} ${r.provider} ${r.event_type || ''} ${r.delivery_id || ''} ${r.status} ${r.request_body || ''}`.toLowerCase();
+        return hay.includes(q);
+      }
+
+      function renderList() {
+        el('count-all').textContent = String(state.requests.length);
+        const visible = state.requests.filter(matchesFilters);
+        reqListEl.replaceChildren();
+
+        for (const r of visible) {
+          const li = document.createElement('li');
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'req-item';
+          if (r.id === state.selectedId) {
+            btn.setAttribute('aria-current', 'true');
+          }
+          btn.addEventListener('click', () => {
+            state.selectedId = r.id;
+            renderList();
+            renderDetail();
+          });
+
+          const top = document.createElement('div');
+          top.className = 'req-top';
+
+          const left = document.createElement('div');
+          left.className = 'req-left';
+
+          const mSpan = document.createElement('span');
+          mSpan.className = 'method';
+          mSpan.textContent = r.replay_of ? `↻ ${r.method}` : r.method;
+
+          const pSpan = document.createElement('span');
+          pSpan.className = 'path-text';
+          pSpan.textContent = r.request_uri || r.path;
+
+          left.append(mSpan, pSpan);
+
+          const stSpan = document.createElement('span');
+          stSpan.className = `badge ${statusClass(r.status)}`;
+          stSpan.textContent = String(r.status);
+
+          top.append(left, stSpan);
+
+          const sub = document.createElement('div');
+          sub.className = 'req-sub';
+
+          const subLeft = document.createElement('div');
+          subLeft.className = 'req-left';
+          if (r.provider && r.provider !== 'http') {
+            const prov = document.createElement('span');
+            prov.className = 'badge provider';
+            prov.textContent = r.provider;
+            subLeft.append(prov);
+          }
+          if (r.event_type) {
+            const ev = document.createElement('span');
+            ev.className = 'meta-muted';
+            ev.textContent = r.event_type;
+            subLeft.append(ev);
+          } else if (r.replay_count > 0) {
+            const rc = document.createElement('span');
+            rc.className = 'meta-muted';
+            rc.textContent = `replayed ×${r.replay_count}`;
+            subLeft.append(rc);
+          }
+
+          const subRight = document.createElement('span');
+          subRight.className = 'meta-muted';
+          subRight.textContent = `${r.duration_ms.toFixed(1)}ms · ${formatTime(r.timestamp)}`;
+
+          sub.append(subLeft, subRight);
+          btn.append(top, sub);
+          li.append(btn);
+          reqListEl.append(li);
+        }
+      }
+
+      function renderHeaders(tbody, headers, sigHeader) {
+        tbody.replaceChildren();
+        const keys = Object.keys(headers || {}).sort();
+        if (keys.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 2;
+          td.textContent = '(no headers)';
+          tr.append(td);
+          tbody.append(tr);
+          return;
+        }
+        for (const k of keys) {
+          const tr = document.createElement('tr');
+          if (sigHeader && k.toLowerCase() === sigHeader.toLowerCase()) {
+            tr.className = 'sig-row';
+          }
+          const th = document.createElement('th');
+          th.scope = 'row';
+          th.textContent = k;
+          const td = document.createElement('td');
+          td.textContent = (headers[k] || []).join(', ');
+          tr.append(th, td);
+          tbody.append(tr);
+        }
+      }
+
+      function checkStripeTimestampWarning(req) {
+        const noticeEl = el('sig-notice');
+        noticeEl.hidden = true;
+        if (req.provider !== 'stripe') return;
+        const headers = req.request_headers || {};
+        const sigKey = Object.keys(headers).find((k) => k.toLowerCase() === 'stripe-signature');
+        if (!sigKey) return;
+        const sigVal = (headers[sigKey] || [])[0] || '';
+        const m = sigVal.match(/(?:^|,)t=(\d+)/);
+        if (!m) return;
+        const ageSec = Math.floor(Date.now() / 1000) - Number(m[1]);
+        if (ageSec > 300) {
+          noticeEl.textContent = `Note: Stripe-Signature timestamp (t=${m[1]}) is ${Math.floor(ageSec / 60)}m old. Exact raw bytes will be replayed unmodified, though strict Stripe SDK tolerance defaults to 5 minutes.`;
+          noticeEl.hidden = false;
+        }
+      }
+
+      function renderDetail() {
+        const req = state.requests.find((r) => r.id === state.selectedId);
+        if (!req) {
+          emptyStateEl.hidden = false;
+          selectedViewEl.hidden = true;
+          return;
+        }
+        emptyStateEl.hidden = true;
+        selectedViewEl.hidden = false;
+
+        const sum = el('detail-summary');
+        sum.replaceChildren();
+
+        const st = document.createElement('span');
+        st.className = `badge ${statusClass(req.status)}`;
+        st.textContent = `${req.status} ${req.status_text || ''}`.trim();
+
+        const title = document.createElement('strong');
+        title.textContent = `${req.method} ${req.request_uri || req.path}`;
+
+        const meta = document.createElement('span');
+        meta.className = 'meta-muted';
+        meta.textContent = `${req.duration_ms.toFixed(1)}ms · ${formatBytes(req.request_size)}${req.signature_header ? ` · HMAC: ${req.signature_header}` : ''}${req.replay_of ? ` · replay of ${req.replay_of}` : ''}`;
+
+        sum.append(st, title, meta);
+        checkStripeTimestampWarning(req);
+
+        el('req-body-title').textContent = `Request Payload (${formatBytes(req.request_size)}${req.request_truncated ? ', truncated at 1 MiB' : ''})`;
+        el('req-body-box').textContent = formatBody(req.request_body);
+        renderHeaders(el('req-headers-tbody'), req.request_headers, req.signature_header);
+
+        el('resp-body-title').textContent = `Response Body (${formatBytes(req.response_size)}${req.response_truncated ? ', truncated' : ''})`;
+        el('resp-body-box').textContent = formatBody(req.response_body);
+        renderHeaders(el('resp-headers-tbody'), req.response_headers, '');
+
+        el('edit-method').value = req.method || 'POST';
+        el('edit-path').value = req.request_uri || req.path || '/';
+        const flatHeaders = {};
+        for (const [k, vals] of Object.entries(req.request_headers || {})) {
+          const low = k.toLowerCase();
+          if (low === 'content-length' || low === 'host') continue;
+          flatHeaders[k] = (vals || [])[0] || '';
+        }
+        el('edit-headers').value = JSON.stringify(flatHeaders, null, 2);
+        el('edit-body').value = req.request_body || '';
+
+        el('curl-box').textContent = buildCurl(req);
+      }
+
+      // Tabs: selection follows focus + hidden="until-found" + beforematch sync
+      const tablist = el('inspector-tablist');
+      const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+      const panels = tabs.map((t) => el(t.id.replace('tab-', 'panel-')));
+
+      function selectTab(selectedTab, moveFocus = false) {
+        tabs.forEach((tab, idx) => {
+          const isSel = tab === selectedTab;
+          tab.setAttribute('aria-selected', String(isSel));
+          tab.toggleAttribute('focusgroupstart', isSel);
+          tab.tabIndex = isSel ? 0 : -1;
+          const panel = panels[idx];
+          if (isSel) {
+            panel.hidden = false;
+            panel.tabIndex = 0;
+          } else {
+            panel.setAttribute('hidden', 'until-found');
+            panel.removeAttribute('tabindex');
+          }
+        });
+        try {
+          selectedTab.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });
+        } catch {
+          selectedTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+        if (moveFocus) selectedTab.focus();
+      }
+
+      tabs.forEach((tab, idx) => {
+        tab.tabIndex = idx === 0 ? 0 : -1;
+        tab.addEventListener('click', () => selectTab(tab, false));
+        tab.addEventListener('focus', () => selectTab(tab, false));
+        panels[idx].addEventListener('beforematch', () => selectTab(tab, false));
+      });
+
+      if (!Object.hasOwn(HTMLElement.prototype, 'focusGroup')) {
+        tablist.addEventListener('keydown', (e) => {
+          const curr = tabs.indexOf(document.activeElement);
+          if (curr < 0) return;
+          let next = -1;
+          if (e.key === 'ArrowRight') next = (curr + 1) % tabs.length;
+          else if (e.key === 'ArrowLeft') next = (curr - 1 + tabs.length) % tabs.length;
+          else if (e.key === 'Home') next = 0;
+          else if (e.key === 'End') next = tabs.length - 1;
+          if (next >= 0) {
+            e.preventDefault();
+            selectTab(tabs[next], true);
+          }
+        });
+      }
+
+      async function triggerReplay(id, overridePayload) {
+        const btn = el('replay-exact-btn');
+        btn.disabled = true;
+        try {
+          const res = await fetch(`/api/requests/${encodeURIComponent(id)}/replay`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-FlareLens-Inspector': '1',
+            },
+            body: overridePayload ? JSON.stringify(overridePayload) : '{}',
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            showToast(`Replay failed: ${data.error || res.status}`);
+            return;
+          }
+          if (data.entry) {
+            upsertRequest(data.entry, true);
+            showToast(`Replayed → HTTP ${data.entry.status} (${data.entry.duration_ms.toFixed(1)}ms)`);
+          }
+        } catch (err) {
+          showToast(`Replay error: ${err.message}`);
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      function upsertRequest(entry, selectNew = false) {
+        const idx = state.requests.findIndex((r) => r.id === entry.id);
+        if (idx >= 0) {
+          state.requests[idx] = entry;
+        } else {
+          state.requests.unshift(entry);
+        }
+        if (!state.selectedId || selectNew) {
+          state.selectedId = entry.id;
+        }
+        renderList();
+        renderDetail();
+      }
+
+      el('replay-exact-btn').addEventListener('click', () => {
+        if (state.selectedId) triggerReplay(state.selectedId, null);
+      });
+
+      el('send-custom-replay-btn').addEventListener('click', () => {
+        if (!state.selectedId) return;
+        let parsedHeaders = {};
+        const rawHdr = el('edit-headers').value.trim();
+        if (rawHdr) {
+          try {
+            parsedHeaders = JSON.parse(rawHdr);
+          } catch (e) {
+            showToast(`Invalid headers JSON: ${e.message}`);
+            return;
+          }
+        }
+        triggerReplay(state.selectedId, {
+          method: el('edit-method').value,
+          path: el('edit-path').value,
+          headers: parsedHeaders,
+          body: el('edit-body').value,
+        });
+      });
+
+      el('clear-btn').addEventListener('click', async () => {
+        await fetch('/api/requests', {
+          method: 'DELETE',
+          headers: { 'X-FlareLens-Inspector': '1' },
+        });
+        state.requests = [];
+        state.selectedId = null;
+        renderList();
+        renderDetail();
+        showToast('Cleared webhook buffer');
+      });
+
+      el('toggle-pretty-btn').addEventListener('click', () => {
+        state.prettyJson = !state.prettyJson;
+        renderDetail();
+      });
+
+      el('copy-url-btn').addEventListener('click', async () => {
+        if (state.info.public_url) {
+          await navigator.clipboard.writeText(state.info.public_url);
+          showToast('Copied public HTTPS URL');
+        }
+      });
+
+      el('copy-req-body-btn').addEventListener('click', async () => {
+        const req = state.requests.find((r) => r.id === state.selectedId);
+        if (req) {
+          await navigator.clipboard.writeText(req.request_body || '');
+          showToast('Copied request body');
+        }
+      });
+
+      el('copy-resp-body-btn').addEventListener('click', async () => {
+        const req = state.requests.find((r) => r.id === state.selectedId);
+        if (req) {
+          await navigator.clipboard.writeText(req.response_body || '');
+          showToast('Copied response body');
+        }
+      });
+
+      el('copy-curl-btn').addEventListener('click', async () => {
+        const req = state.requests.find((r) => r.id === state.selectedId);
+        if (req) {
+          await navigator.clipboard.writeText(buildCurl(req));
+          showToast('Copied cURL command');
+        }
+      });
+
+      el('search-input').addEventListener('input', (e) => {
+        state.search = e.target.value.trim();
+        renderList();
+      });
+
+      document.querySelectorAll('.chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          state.filterChip = chip.dataset.filter;
+          document.querySelectorAll('.chip').forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
+          renderList();
+        });
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key.toLowerCase() === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          const tag = (document.activeElement && document.activeElement.tagName) || '';
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+          if (state.selectedId) {
+            e.preventDefault();
+            triggerReplay(state.selectedId, null);
+          }
+        }
+      });
+
+      async function bootstrap() {
+        try {
+          const res = await fetch('/api/requests');
+          const data = await res.json();
+          if (data.info) state.info = data.info;
+          state.requests = Array.isArray(data.requests) ? data.requests : [];
+          if (state.requests.length > 0 && !state.selectedId) {
+            state.selectedId = state.requests[0].id;
+          }
+          updateTunnelHeader();
+          renderList();
+          renderDetail();
+        } catch {}
+
+        const es = new EventSource('/api/events');
+        es.onopen = () => {
+          el('sse-dot').classList.remove('offline');
+          el('sse-label').textContent = 'Live';
+        };
+        es.onerror = () => {
+          el('sse-dot').classList.add('offline');
+          el('sse-label').textContent = 'Reconnecting…';
+        };
+        es.addEventListener('info', (ev) => {
+          state.info = JSON.parse(ev.data);
+          updateTunnelHeader();
+        });
+        es.addEventListener('request', (ev) => {
+          upsertRequest(JSON.parse(ev.data), false);
+        });
+        es.addEventListener('update', (ev) => {
+          upsertRequest(JSON.parse(ev.data), false);
+        });
+        es.addEventListener('clear', () => {
+          state.requests = [];
+          state.selectedId = null;
+          renderList();
+          renderDetail();
+        });
+      }
+
+      bootstrap();
+    })();
+  </script>
+</body>
+</html>

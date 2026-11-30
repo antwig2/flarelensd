@@ -40,7 +40,7 @@ import (
 var activeBackupOps atomic.Int32
 
 var (
-	Version = "0.2.16"
+	Version = "0.2.17"
 	Commit  = "none"
 	Date    = "unknown"
 	BuiltBy = "unknown"
@@ -318,9 +318,11 @@ func main() {
 		token := httpFlags.String("token", os.Getenv("FLARELENS_ENROLL_TOKEN"), "Optional Control Plane Bearer token")
 		overlayIP := httpFlags.String("overlay-ip", "", "Optional local WireGuard overlay IP override")
 		meshPort := httpFlags.Int("mesh-port", 0, "Optional explicit WireGuard listener port (default: ephemeral)")
+		inspect := httpFlags.Bool("inspect", false, "Start local http://127.0.0.1:4040 Webhook Inspector UI & 1-click replay buffer")
+		inspectAddr := httpFlags.String("inspect-addr", "", "Optional loopback address for Webhook Inspector UI (default: 127.0.0.1:4040)")
 		quiet := httpFlags.Bool("quiet", false, "Suppress per-request access log lines")
 
-		// Reorder positional port argument (e.g. `flarelensd http 3000 --subdomain dev`) so flag.Parse sees all flags
+		// Reorder positional port argument (e.g. `flarelensd http 3000 --subdomain dev --inspect`) so flag.Parse sees all flags
 		rawArgs := os.Args[2:]
 		var flagArgs, posArgs []string
 		for i := 0; i < len(rawArgs); i++ {
@@ -328,7 +330,7 @@ func main() {
 			if strings.HasPrefix(arg, "-") {
 				flagArgs = append(flagArgs, arg)
 				cleanFlag := strings.TrimLeft(arg, "-")
-				if !strings.Contains(arg, "=") && cleanFlag != "quiet" && cleanFlag != "h" && cleanFlag != "help" && i+1 < len(rawArgs) {
+				if !strings.Contains(arg, "=") && cleanFlag != "quiet" && cleanFlag != "inspect" && cleanFlag != "h" && cleanFlag != "help" && i+1 < len(rawArgs) {
 					flagArgs = append(flagArgs, rawArgs[i+1])
 					i++
 				}
@@ -339,7 +341,7 @@ func main() {
 		_ = httpFlags.Parse(append(flagArgs, posArgs...))
 
 		if httpFlags.NArg() < 1 {
-			fmt.Fprintln(os.Stderr, "Usage: flarelensd http <port|host:port> [--subdomain name] [--domain fqdn] [--auth user:pass] [--mode auto|edge|mesh]")
+			fmt.Fprintln(os.Stderr, "Usage: flarelensd http <port|host:port> [--subdomain name] [--domain fqdn] [--auth user:pass] [--inspect] [--mode auto|edge|mesh]")
 			os.Exit(1)
 		}
 		localHost, localPort, err := mesh.ParseFunnelTarget(httpFlags.Arg(0))
@@ -364,6 +366,8 @@ func main() {
 			GatewayNode: *gatewayNode,
 			ControlURL:  *controlURL,
 			AuthToken:   *token,
+			Inspect:     *inspect,
+			InspectAddr: *inspectAddr,
 			Quiet:       *quiet,
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "❌ Funnel error: %v\n", err)
