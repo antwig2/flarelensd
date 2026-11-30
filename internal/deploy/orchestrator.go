@@ -437,6 +437,8 @@ func (o *Orchestrator) Deploy(ctx context.Context, req DeployRequest) DeployResp
 
 	o.emitProgress(req, "pulling", fmt.Sprintf("Pulling candidate image: %s", req.Image), 15)
 
+	req.Secrets = ConsumeRegistrySecrets(o.runner, req.Secrets)
+
 	// 3. Pull candidate container image
 	if err := o.runner.PullImage(ctx, req.Image); err != nil {
 		o.logger.Error("Deploy failed during image pull", "error", err)

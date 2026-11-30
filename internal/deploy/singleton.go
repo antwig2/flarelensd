@@ -54,6 +54,7 @@ func (o *Orchestrator) ReconcileSingleton(ctx context.Context, spec SingletonSpe
 	o.BeginOp()
 	defer o.EndOp()
 	startTime := time.Now()
+	spec.Secrets = ConsumeRegistrySecrets(o.runner, spec.Secrets)
 
 	envName := normalizeEnvShort(spec.Env)
 	service := cmp.Or(strings.TrimSpace(spec.Service), strings.TrimSpace(spec.ContainerName))
@@ -167,6 +168,21 @@ func (o *Orchestrator) ReconcileSingleton(ctx context.Context, spec SingletonSpe
 	if existing != nil && !existing.Running {
 		existingHash := strings.TrimSpace(existing.Labels["flarelens.spec_hash"])
 		if (existingHash == specHash || statefulProtected) && !spec.ForceRecreateStateful {
+			restartRaw := maps.Clone(spec.Secrets)
+			if len(restartRaw) == 0 {
+				restartRaw = loadFallbackEnv(service, envName)
+			}
+			restartFiles := make(map[string]string)
+			for k, v := range restartRaw {
+				if containerPath, ok := strings.CutPrefix(k, "__FLARELENS_FILE__"); ok {
+					if strings.TrimSpace(containerPath) != "" && v != "" {
+						restartFiles[containerPath] = v
+					}
+				}
+			}
+			if len(restartFiles) > 0 || len(spec.Volumes) > 0 {
+				_ = resolveSingletonVolumeBinds(spec.Volumes, envName, service, restartFiles, o.logger)
+			}
 			if err := o.runner.StartContainer(ctx, existing.ID); err != nil {
 				return DeployResponse{
 					DeploymentID: spec.DeploymentID,

@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -19,13 +20,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
 // DockerRunner manages programmatic Docker container lifecycles via Unix domain socket
 type DockerRunner struct {
-	client *http.Client
-	socket string
+	client        *http.Client
+	socket        string
+	regMu         sync.RWMutex
+	registryCreds map[string]string
 }
 
 func NewDockerRunner(socketPath string) *DockerRunner {
@@ -42,8 +46,95 @@ func NewDockerRunner(socketPath string) *DockerRunner {
 			Transport: transport,
 			Timeout:   180 * time.Second, // Long timeout for large image pulls
 		},
-		socket: cleanPath,
+		socket:        cleanPath,
+		registryCreds: make(map[string]string),
 	}
+}
+
+// SetRegistryCredential stores an in-memory Docker X-Registry-Auth header value for a container registry server.
+// Credentials are kept exclusively in process RAM and never written to disk.
+func (r *DockerRunner) SetRegistryCredential(server, username, password string) {
+	if r == nil {
+		return
+	}
+	server = strings.ToLower(strings.TrimSpace(server))
+	password = strings.TrimSpace(password)
+	if server == "" || password == "" {
+		return
+	}
+	username = cmp.Or(strings.TrimSpace(username), "oauth2")
+	payload, err := json.Marshal(struct {
+		Username      string `json:"username"`
+		Password      string `json:"password"`
+		ServerAddress string `json:"serveraddress"`
+	}{
+		Username:      username,
+		Password:      password,
+		ServerAddress: server,
+	})
+	if err != nil {
+		return
+	}
+	encoded := base64.StdEncoding.EncodeToString(payload)
+	r.regMu.Lock()
+	if r.registryCreds == nil {
+		r.registryCreds = make(map[string]string)
+	}
+	r.registryCreds[server] = encoded
+	r.regMu.Unlock()
+}
+
+func (r *DockerRunner) inMemoryRegistryAuth(image string) string {
+	if r == nil {
+		return ""
+	}
+	reg := extractImageRegistry(image)
+	if reg == "" {
+		return ""
+	}
+	r.regMu.RLock()
+	defer r.regMu.RUnlock()
+	return r.registryCreds[reg]
+}
+
+func extractImageRegistry(image string) string {
+	first, _, ok := strings.Cut(strings.TrimSpace(image), "/")
+	if ok && (strings.Contains(first, ".") || strings.Contains(first, ":") || first == "localhost") {
+		return strings.ToLower(first)
+	}
+	return ""
+}
+
+// ConsumeRegistrySecrets extracts transient __FLARELENS_REGISTRY_* credentials into runner RAM
+// and returns a copy of secrets with those control-plane transport keys stripped.
+func ConsumeRegistrySecrets(runner *DockerRunner, secrets map[string]string) map[string]string {
+	if len(secrets) == 0 {
+		return secrets
+	}
+	server := strings.TrimSpace(secrets["__FLARELENS_REGISTRY_SERVER"])
+	user := strings.TrimSpace(secrets["__FLARELENS_REGISTRY_USER"])
+	token := strings.TrimSpace(secrets["__FLARELENS_REGISTRY_TOKEN"])
+	if server != "" && token != "" && runner != nil {
+		runner.SetRegistryCredential(server, user, token)
+	}
+	hasMeta := false
+	for k := range secrets {
+		if strings.HasPrefix(k, "__FLARELENS_REGISTRY_") {
+			hasMeta = true
+			break
+		}
+	}
+	if !hasMeta {
+		return secrets
+	}
+	cleaned := make(map[string]string, len(secrets))
+	for k, v := range secrets {
+		if strings.HasPrefix(k, "__FLARELENS_REGISTRY_") {
+			continue
+		}
+		cleaned[k] = v
+	}
+	return cleaned
 }
 
 // PullImage pulls candidate container image from registry
@@ -52,8 +143,10 @@ func (r *DockerRunner) PullImage(ctx context.Context, image string) error {
 		return nil
 	}
 
-	// 1. Try host docker CLI first when targeting default host socket (supports registry credentials seamlessly)
-	if r.socket == "/var/run/docker.sock" {
+	inMemAuth := r.inMemoryRegistryAuth(image)
+
+	// 1. When no in-memory Vault registry credential overrides this registry, try host docker CLI first
+	if inMemAuth == "" && r.socket == "/var/run/docker.sock" {
 		if dockerBin, err := exec.LookPath("docker"); err == nil && dockerBin != "" {
 			cmd := exec.CommandContext(ctx, dockerBin, "pull", image)
 			if _, err := cmd.CombinedOutput(); err == nil {
@@ -62,15 +155,22 @@ func (r *DockerRunner) PullImage(ctx context.Context, image string) error {
 		}
 	}
 
-	// 2. Docker Engine API fallback with X-Registry-Auth
-	u := fmt.Sprintf("http://localhost/images/create?fromImage=%s", url.QueryEscape(image))
-	req, err := http.NewRequestWithContext(ctx, "POST", u, nil)
+	// 2. Docker Engine API pull with X-Registry-Auth (prefers fresh in-memory Vault credential over disk config.json)
+	query := "fromImage=" + url.QueryEscape(image)
+	lastPart := image
+	if idx := strings.LastIndex(image, "/"); idx >= 0 {
+		lastPart = image[idx+1:]
+	}
+	if !strings.Contains(lastPart, ":") && !strings.Contains(image, "@") {
+		query += "&tag=latest"
+	}
+	u := "http://localhost/images/create?" + query
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
 	if err != nil {
 		return err
 	}
 
-	// Read Docker credentials from standard config paths if present
-	if authHeader := resolveRegistryAuth(image); authHeader != "" {
+	if authHeader := cmp.Or(inMemAuth, resolveRegistryAuth(image)); authHeader != "" {
 		req.Header.Set("X-Registry-Auth", authHeader)
 	}
 
@@ -91,8 +191,27 @@ func (r *DockerRunner) PullImage(ctx context.Context, image string) error {
 		return fmt.Errorf("docker pull returned status %d: %s", resp.StatusCode, string(body))
 	}
 
-	// Drain output stream to wait for pull completion
-	_, _ = io.Copy(io.Discard, resp.Body)
+	// Drain progress JSON stream and check for mid-stream registry error frames
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	var streamErr string
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if bytes.Contains(line, []byte(`"error"`)) {
+			var frame struct {
+				Error string `json:"error"`
+			}
+			if json.Unmarshal(line, &frame) == nil && strings.TrimSpace(frame.Error) != "" {
+				streamErr = strings.TrimSpace(frame.Error)
+			}
+		}
+	}
+	if streamErr != "" {
+		if r.HasLocalImage(ctx, image) {
+			return nil
+		}
+		return fmt.Errorf("docker pull stream error for %s: %s", image, streamErr)
+	}
 	return nil
 }
 

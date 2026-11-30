@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -1919,3 +1920,66 @@ func TestPullImageLocalCacheFallbackAndPostRebootTmpfsDirRecovery(t *testing.T) 
 		t.Fatalf("expected PullImage to fail when image is absent from both registry and local cache")
 	}
 }
+
+func TestInMemoryRegistryAuthAndSecretStripping(t *testing.T) {
+	sockDir, err := os.MkdirTemp("/tmp", "fl-regauth-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	defer os.RemoveAll(sockDir)
+	sockPath := filepath.Join(sockDir, "d.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer ln.Close()
+
+	var receivedAuthHdr string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/images/create", func(w http.ResponseWriter, r *http.Request) {
+		receivedAuthHdr = r.Header.Get("X-Registry-Auth")
+		if receivedAuthHdr == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"message":"denied"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("{\"status\":\"Pulling from example/private-svc\"}\n{\"status\":\"Status: Downloaded newer image\"}\n"))
+	})
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	runner := NewDockerRunner("unix://" + sockPath)
+	cleaned := ConsumeRegistrySecrets(runner, map[string]string{
+		"APP_PORT":                    "8080",
+		"__FLARELENS_REGISTRY_SERVER": "ghcr.io",
+		"__FLARELENS_REGISTRY_USER":   "ci-bot",
+		"__FLARELENS_REGISTRY_TOKEN":  "secret-pat-xyz",
+	})
+	if _, leaked := cleaned["__FLARELENS_REGISTRY_TOKEN"]; leaked {
+		t.Fatalf("expected __FLARELENS_REGISTRY_TOKEN stripped from container secrets")
+	}
+	if cleaned["APP_PORT"] != "8080" || len(cleaned) != 1 {
+		t.Fatalf("unexpected cleaned secrets map: %v", cleaned)
+	}
+	if err := runner.PullImage(t.Context(), "ghcr.io/example/private-svc:0.2.0"); err != nil {
+		t.Fatalf("expected authenticated PullImage to succeed, got: %v", err)
+	}
+	rawAuth, err := base64.StdEncoding.DecodeString(receivedAuthHdr)
+	if err != nil {
+		t.Fatalf("decode X-Registry-Auth: %v", err)
+	}
+	var parsedAuth struct {
+		Username      string `json:"username"`
+		Password      string `json:"password"`
+		ServerAddress string `json:"serveraddress"`
+	}
+	if err := json.Unmarshal(rawAuth, &parsedAuth); err != nil {
+		t.Fatalf("unmarshal X-Registry-Auth: %v", err)
+	}
+	if parsedAuth.Username != "ci-bot" || parsedAuth.Password != "secret-pat-xyz" || parsedAuth.ServerAddress != "ghcr.io" {
+		t.Fatalf("unexpected decoded X-Registry-Auth payload: %+v", parsedAuth)
+	}
+}
+

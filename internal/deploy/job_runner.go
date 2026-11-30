@@ -62,6 +62,7 @@ func (o *Orchestrator) RunJob(ctx context.Context, req JobRunRequest) JobRunResp
 	)
 
 	// 1. Pull job image
+	req.Secrets = ConsumeRegistrySecrets(o.runner, req.Secrets)
 	pullCtx, cancelPull := context.WithTimeout(ctx, 3*time.Minute)
 	pullErr := o.runner.PullImage(pullCtx, req.Image)
 	cancelPull()
